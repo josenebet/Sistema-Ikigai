@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Registro de Gastos - Ikigai</title>
+
+  <!-- Bootstrap 5 -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <!-- Google Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600&family=Quicksand:wght@600;700&display=swap" rel="stylesheet">
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <!-- SweetAlert2 -->
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+
+  <style>
+    :root { 
+      --ikigai-brown: #5C230E; 
+      --ikigai-gold: #D49E24; 
+      --ikigai-bg: #F9F9F9; 
+    }
+
+    body {
+      background-color: var(--ikigai-bg);
+      font-family: 'Open Sans', sans-serif;
+      color: #333;
+    }
+
+    h1, h2, h3, h4, .btn-ikigai {
+      font-family: 'Quicksand', sans-serif;
+    }
+
+    .card-ikigai {
+      border: 2px solid var(--ikigai-gold);
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(92, 35, 14, 0.08);
+      background-color: #ffffff;
+      max-width: 650px;
+      margin: 20px auto;
+    }
+
+    .card-header-ikigai {
+      background-color: var(--ikigai-brown);
+      color: #ffffff;
+      border-top-left-radius: 9px;
+      border-top-right-radius: 9px;
+      padding: 15px 20px;
+    }
+
+    .form-label {
+      font-weight: 600;
+      color: var(--ikigai-brown);
+      font-size: 0.95rem;
+    }
+
+    .form-control:focus, .form-select:focus {
+      border-color: var(--ikigai-gold);
+      box-shadow: 0 0 0 0.25rem rgba(212, 158, 36, 0.25);
+    }
+
+    .btn-ikigai {
+      background-color: var(--ikigai-brown);
+      color: #ffffff;
+      border: 1px solid var(--ikigai-brown);
+      font-weight: 700;
+      padding: 10px 24px;
+      border-radius: 8px;
+      transition: all 0.3s ease;
+    }
+
+    .btn-ikigai:hover {
+      background-color: var(--ikigai-gold);
+      border-color: var(--ikigai-gold);
+      color: #ffffff;
+    }
+
+    .btn-secondary-ikigai {
+      background-color: transparent;
+      color: var(--ikigai-brown);
+      border: 1px solid var(--ikigai-brown);
+      font-weight: 600;
+      padding: 10px 20px;
+      border-radius: 8px;
+    }
+
+    .btn-secondary-ikigai:hover {
+      background-color: #f0e6df;
+      color: var(--ikigai-brown);
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container py-3">
+    <div class="card card-ikigai">
+      <div class="card-header-ikigai d-flex align-items-center justify-content-between">
+        <h4 class="mb-0"><i class="fa-solid fa-receipt me-2"></i> Registro de Gastos</h4>
+        <span class="badge bg-light text-dark"><i class="fa-solid fa-store me-1"></i> Ikigai</span>
+      </div>
+
+      <div class="card-body p-4">
+        <form id="formGasto" onsubmit="guardarGasto(event)">
+          
+          <!-- FECHA -->
+          <div class="mb-3">
+            <label for="fecha" class="form-label"><i class="fa-regular fa-calendar-days me-1"></i> Fecha</label>
+            <input type="date" class="form-control" id="fecha" required>
+          </div>
+
+          <!-- TIPO DE GASTO -->
+          <div class="mb-3">
+            <label for="tipoGasto" class="form-label"><i class="fa-solid fa-tags me-1"></i> Tipo de Gasto</label>
+            <select class="form-select" id="tipoGasto" required>
+              <option value="" selected disabled>Seleccione una opción...</option>
+              <option value="ALQUILER">ALQUILER</option>
+              <option value="ASEO">ASEO</option>
+              <option value="LUZ">LUZ</option>
+              <option value="AGUA">AGUA</option>
+              <option value="AGUA POTABLE">AGUA POTABLE</option>
+              <option value="HACIENDA">HACIENDA</option>
+              <option value="REPARACIONES">REPARACIONES</option>
+              <option value="OTROS">OTROS</option>
+            </select>
+          </div>
+
+          <!-- MONTO ($) -->
+          <div class="mb-3">
+            <label for="monto" class="form-label"><i class="fa-solid fa-dollar-sign me-1"></i> Monto ($)</label>
+            <input type="number" step="0.01" min="0.01" class="form-control" id="monto" placeholder="0.00" required>
+          </div>
+
+          <!-- TIPO DE PAGO -->
+          <div class="mb-3">
+            <label for="tipoPago" class="form-label"><i class="fa-solid fa-credit-card me-1"></i> Tipo de Pago</label>
+            <select class="form-select" id="tipoPago" required>
+              <option value="" selected disabled>Seleccione una opción...</option>
+              <option value="TRANSFERENCIA">TRANSFERENCIA</option>
+              <option value="PAGO MOVIL">PAGO MOVIL</option>
+              <option value="EFECTIVO Bs">EFECTIVO Bs</option>
+              <option value="EFECTIVO $">EFECTIVO $</option>
+              <option value="PUNTO DE VENTA">PUNTO DE VENTA</option>
+            </select>
+          </div>
+
+          <!-- OBSERVACIONES -->
+          <div class="mb-4">
+            <label for="observaciones" class="form-label"><i class="fa-regular fa-comment-dots me-1"></i> Observaciones</label>
+            <textarea class="form-control" id="observaciones" rows="3" placeholder="Detalles opcionales sobre el gasto..."></textarea>
+          </div>
+
+          <!-- BOTONES -->
+          <div class="d-flex justify-content-end gap-2">
+            <button type="button" class="btn btn-secondary-ikigai" onclick="limpiarFormulario()">
+              <i class="fa-solid fa-broom me-1"></i> Limpiar
+            </button>
+            <button type="submit" class="btn btn-ikigai" id="btnGuardar">
+              <i class="fa-solid fa-floppy-disk me-1"></i> Registrar Gasto
+            </button>
+          </div>
+
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Asignar la fecha actual por defecto al cargar el formulario
+    document.addEventListener("DOMContentLoaded", () => {
+      const hoy = new Date().toISOString().split('T')[0];
+      document.getElementById("fecha").value = hoy;
+    });
+
+    function limpiarFormulario() {
+      document.getElementById("formGasto").reset();
+      const hoy = new Date().toISOString().split('T')[0];
+      document.getElementById("fecha").value = hoy;
+    }
+
+    function guardarGasto(event) {
+      event.preventDefault();
+
+      const btnGuardar = document.getElementById("btnGuardar");
+      btnGuardar.disabled = true;
+      btnGuardar.innerHTML = `<i class="fa-solid fa-spinner fa-spin me-1"></i> Registrando...`;
+
+      const datosGasto = {
+        fecha: document.getElementById("fecha").value,
+        tipoGasto: document.getElementById("tipoGasto").value,
+        monto: parseFloat(document.getElementById("monto").value),
+        tipoPago: document.getElementById("tipoPago").value,
+        observaciones: document.getElementById("observaciones").value.trim()
+      };
+
+      google.script.run
+        .withSuccessHandler((respuesta) => {
+          btnGuardar.disabled = false;
+          btnGuardar.innerHTML = `<i class="fa-solid fa-floppy-disk me-1"></i> Registrar Gasto`;
+
+          if (respuesta.exito) {
+            Swal.fire({
+              icon: 'success',
+              title: '¡Gasto Registrado!',
+              text: respuesta.mensaje,
+              confirmButtonColor: '#5C230E'
+            });
+            limpiarFormulario();
+          } else {
+            Swal.fire({
+              icon: 'error',
+              title: 'Error',
+              text: respuesta.mensaje,
+              confirmButtonColor: '#5C230E'
+            });
+          }
+        })
+        .withFailureHandler((error) => {
+          btnGuardar.disabled = false;
+          btnGuardar.innerHTML = `<i class="fa-solid fa-floppy-disk me-1"></i> Registrar Gasto`;
+          Swal.fire({
+            icon: 'error',
+            title: 'Error del Servidor',
+            text: error.message || 'No se pudo conectar con la hoja de cálculo.',
+            confirmButtonColor: '#5C230E'
+          });
+        })
+        .registrarGastoBackend(datosGasto);
+    }
+  </script>
+</body>
+</html>

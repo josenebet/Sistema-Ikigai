@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+  <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;700&family=Open+Sans:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    :root { 
+      --ikigai-brown: #5C230E; 
+      --ikigai-gold: #D49E24; 
+      --ikigai-bg: #F9F9F9; 
+    }
+    
+    body { 
+      font-family: 'Open Sans', sans-serif; 
+      background: var(--ikigai-bg); 
+      padding: 20px; 
+      color: #333;
+    }
+    
+    .card { 
+      background: white; 
+      padding: 25px; 
+      border-radius: 15px; 
+      box-shadow: 0 10px 30px rgba(0,0,0,0.1); 
+      max-width: 950px; 
+      margin: auto; 
+      border-top: 6px solid var(--ikigai-brown); 
+    }
+    
+    .header { 
+      text-align: center; 
+      margin-bottom: 20px; 
+      border-bottom: 2px solid var(--ikigai-gold); 
+      padding-bottom: 10px; 
+    }
+
+    /* Grid de Filtros Independientes */
+    .search-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr auto;
+      gap: 15px;
+      margin-bottom: 25px;
+      background: #fdfaf7;
+      padding: 20px;
+      border-radius: 12px;
+      border: 1px solid #eee;
+      align-items: end;
+    }
+    
+    .filter-group { 
+      display: flex; 
+      flex-direction: column; 
+      gap: 5px; 
+    }
+    
+    .filter-group label { 
+      font-size: 11px; 
+      font-weight: 700; 
+      color: var(--ikigai-brown); 
+      text-transform: uppercase; 
+      font-family: 'Quicksand';
+    }
+    
+    .filter-group input { 
+      padding: 10px; 
+      border: 1px solid #ddd; 
+      border-radius: 6px; 
+      font-size: 13px;
+    }
+    
+    .btn-search { 
+      height: 42px; 
+      background: var(--ikigai-brown); 
+      color: white; 
+      border: none; 
+      padding: 0 25px; 
+      border-radius: 6px; 
+      cursor: pointer;
+      font-weight: 700;
+      font-family: 'Quicksand';
+      transition: 0.3s;
+    }
+    
+    .btn-search:hover { 
+      background: var(--ikigai-gold); 
+    }
+
+    .table-container { 
+      max-height: 350px; 
+      overflow-y: auto; 
+      border: 1px solid #eee; 
+      border-radius: 8px; 
+      margin-bottom: 20px; 
+    }
+    
+    table { width: 100%; border-collapse: collapse; }
+    
+    th { 
+      background: #f8f8f8; 
+      padding: 12px; 
+      text-align: left; 
+      font-family: 'Quicksand'; 
+      color: var(--ikigai-brown); 
+      font-size: 13px; 
+      position: sticky;
+      top: 0;
+    }
+    
+    td { 
+      padding: 10px 12px; 
+      border-bottom: 1px solid #f0f0f0; 
+      cursor: pointer; 
+      font-size: 13px; 
+    }
+    
+    tr:hover { background: #fffdf5; }
+
+    .detail-panel { 
+      background: #fff5f2; 
+      border: 1px solid #ffccbc; 
+      border-radius: 12px; 
+      padding: 20px; 
+      display: none; 
+      margin-top: 20px;
+    }
+    
+    .badge { 
+      padding: 4px 10px; 
+      border-radius: 12px; 
+      font-size: 10px; 
+      font-weight: 700; 
+      text-transform: uppercase;
+    }
+    
+    .anulada { background: #ffeaea; color: #d93025; }
+    .pagado { background: #e8f8f0; color: #27ae60; }
+    .pendiente { background: #fff8e1; color: #f57f17; }
+
+    .btn-void { 
+      background: #d93025; 
+      color: white; 
+      border: none; 
+      width: 100%; 
+      padding: 15px; 
+      border-radius: 8px; 
+      cursor: pointer; 
+      font-weight: 700; 
+      font-family: 'Quicksand';
+      margin-top: 15px; 
+      font-size: 14px;
+    }
+    
+    .btn-void:disabled { background: #ccc; cursor: not-allowed; }
+
+    .item-list { list-style: none; padding: 0; margin: 10px 0; }
+    .item-list li {
+      padding: 8px 0;
+      border-bottom: 1px dashed #ffccbc;
+      display: flex;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <div class="header">
+      <h2 style="color: var(--ikigai-brown); font-family: 'Quicksand'; margin: 0;">Gestión y Anulación de Facturas</h2>
+      <p style="font-size: 12px; color: #666; margin-top: 5px;">Sistema de Control Ikigai Foods</p>
+    </div>
+    
+    <div class="search-grid">
+      <div class="filter-group">
+        <label><i class="fas fa-hashtag"></i> N° Factura</label>
+        <input type="text" id="fNum" placeholder="Ej: 1024">
+      </div>
+      <div class="filter-group">
+        <label><i class="fas fa-user"></i> Cliente</label>
+        <input type="text" id="fCliente" placeholder="Buscar cliente..." list="listaClientesSug">
+        <datalist id="listaClientesSug"></datalist>
+      </div>
+      <div class="filter-group">
+        <label><i class="fas fa-calendar-alt"></i> Fecha</label>
+        <input type="date" id="fFecha">
+      </div>
+      <button class="btn-search" onclick="buscar()">
+        <i class="fas fa-filter"></i> FILTRAR
+      </button>
+    </div>
+
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr>
+            <th>Factura</th>
+            <th>Fecha</th>
+            <th>Cliente</th>
+            <th>Monto Total</th>
+            <th>Estatus</th>
+          </tr>
+        </thead>
+        <tbody id="listaFacturas">
+          <tr>
+            <td colspan="5" style="text-align:center; padding: 30px; color: #999;">
+              <i class="fas fa-info-circle"></i> Ingrese datos para buscar.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div id="detalleFactura" class="detail-panel">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <h3 id="detTitulo" style="color: var(--ikigai-brown); margin: 0; font-family: 'Quicksand';">Detalle Factura</h3>
+        <button onclick="document.getElementById('detalleFactura').style.display='none'" style="background:none; border:none; cursor:pointer; color:#999;"><i class="fas fa-times"></i></button>
+      </div>
+      <div id="detItems" style="margin-top: 15px;"></div>
+      <button id="btnAnular" class="btn-void" onclick="confirmarAnulacion()">
+        <i class="fas fa-ban"></i> ANULAR TRANSACCIÓN Y REVERTIR STOCK
+      </button>
+    </div>
+  </div>
+
+  <script>
+
+    window.onload = function() {
+    google.script.run
+      .withSuccessHandler(llenarSugerenciasClientes)
+      .obtenerListaClientes();
+  };
+
+  function llenarSugerenciasClientes(nombres) {
+    const datalist = document.getElementById('listaClientesSug');
+    datalist.innerHTML = ""; // Limpiar
+    nombres.forEach(nombre => {
+      const option = document.createElement('option');
+      option.value = nombre;
+      datalist.appendChild(option);
+    });
+  }
+
+    let facturaSeleccionada = null;
+
+    function buscar() {
+      const filtros = {
+        num: document.getElementById('fNum').value,
+        cliente: document.getElementById('fCliente').value,
+        fecha: document.getElementById('fFecha').value
+      };
+      const tbody = document.getElementById('listaFacturas');
+      tbody.innerHTML = "<tr><td colspan='5' style='text-align:center; padding: 20px;'><i class='fas fa-sync fa-spin'></i> Buscando...</td></tr>";
+      document.getElementById('detalleFactura').style.display = 'none';
+
+      google.script.run
+        .withSuccessHandler(renderLista)
+        .buscarFacturasVentas(filtros);
+    }
+
+    function renderLista(data) {
+      const tbody = document.getElementById('listaFacturas');
+      if (!data || data.length === 0) {
+        tbody.innerHTML = "<tr><td colspan='5' style='text-align:center; padding: 20px;'>Sin resultados.</td></tr>";
+        return;
+      }
+      tbody.innerHTML = "";
+      data.forEach(f => {
+        const tr = document.createElement('tr');
+        tr.onclick = () => verDetalle(f);
+        tr.innerHTML = `
+          <td style="font-weight:700; color: var(--ikigai-brown);">#${f.num}</td>
+          <td>${f.fecha}</td>
+          <td>${f.cliente}</td>
+          <td style="font-weight:700;">$${parseFloat(f.total).toFixed(2)}</td>
+          <td><span class="badge ${f.estatus.toLowerCase()}">${f.estatus}</span></td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function verDetalle(f) {
+      facturaSeleccionada = f.num;
+      document.getElementById('detalleFactura').style.display = "block";
+      document.getElementById('detItems').innerHTML = "Cargando...";
+      document.getElementById('detTitulo').innerText = "Factura #" + f.num + " - " + f.cliente;
+      
+      const btn = document.getElementById('btnAnular');
+      if (f.estatus === "ANULADA") {
+        btn.disabled = true;
+        btn.innerHTML = "YA ANULADA";
+      } else {
+        btn.disabled = false;
+        btn.innerHTML = "ANULAR TRANSACCIÓN Y REVERTIR STOCK";
+      }
+
+      google.script.run.withSuccessHandler(items => {
+        let html = "<ul class='item-list'>";
+        items.forEach(i => {
+          html += `<li><span>${i.cant} x ${i.producto}</span><span>$${(i.cant * i.precio).toFixed(2)}</span></li>`;
+        });
+        html += "</ul>";
+        document.getElementById('detItems').innerHTML = html;
+      }).obtenerDetalleFactura(f.num);
+    }
+
+    function confirmarAnulacion() {
+      if(!confirm("¿Está seguro de anular la Factura #" + facturaSeleccionada + "? Se revertirá el stock y se cancelará la deuda.")) return;
+      const btn = document.getElementById('btnAnular');
+      btn.innerText = "Procesando...";
+      btn.disabled = true;
+      google.script.run
+        .withSuccessHandler(res => { alert(res); buscar(); document.getElementById('detalleFactura').style.display = "none"; })
+        .withFailureHandler(err => { alert("Error: " + err); btn.disabled = false; })
+        .ejecutarAnulacionIntegral(facturaSeleccionada);
+    }
+  </script>
+</body>
+</html>

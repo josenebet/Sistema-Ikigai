@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;700&family=Open+Sans:wght@400;600&display=swap" rel="stylesheet">
+    <style>
+      :root {
+        --ikigai-brown: #5C230E;
+        --ikigai-gold: #D49E24;
+        --ikigai-bg: #F9F9F9;
+        --danger-ikigai: #c53030;
+        --success-ikigai: #27ae60;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        font-family: 'Open Sans', sans-serif;
+        padding: 16px;
+        margin: 0;
+        background: var(--ikigai-bg);
+        color: #333;
+      }
+
+      .card {
+        background: white;
+        padding: 22px;
+        border-radius: 15px;
+        box-shadow: 0 10px 28px rgba(92, 35, 14, 0.1);
+        max-width: 860px;
+        margin: auto;
+        border-top: 6px solid var(--ikigai-brown);
+      }
+
+      .header {
+        border-bottom: 2px solid var(--ikigai-gold);
+        margin-bottom: 18px;
+        padding-bottom: 12px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+
+      .header h2 {
+        margin: 0;
+        color: var(--ikigai-brown);
+        font-family: 'Quicksand', sans-serif;
+        font-weight: 700;
+        font-size: 1.4rem;
+      }
+
+      .tasa-badge {
+        background: var(--ikigai-brown);
+        color: white;
+        padding: 5px 12px;
+        border-radius: 20px;
+        font-size: 0.8rem;
+        font-weight: 600;
+      }
+
+      .grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+
+      .grid-3 {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+
+      label {
+        font-family: 'Quicksand', sans-serif;
+        font-size: 0.72rem;
+        font-weight: 700;
+        color: var(--ikigai-brown);
+        text-transform: uppercase;
+        display: block;
+        margin-bottom: 4px;
+      }
+
+      input, select {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid #ddd;
+        border-radius: 8px;
+        font-size: 13px;
+        font-family: inherit;
+        transition: border-color 0.2s;
+      }
+
+      input:focus, select:focus {
+        border-color: var(--ikigai-gold);
+        outline: none;
+        box-shadow: 0 0 0 2px rgba(212, 158, 36, 0.18);
+      }
+
+      .readonly-field {
+        background: #f8f9fa;
+        text-align: right;
+        font-weight: 700;
+        color: var(--ikigai-brown);
+      }
+
+      .bs-panel {
+        background: #fffdf7;
+        border: 1.5px dashed var(--ikigai-gold);
+        padding: 12px 14px;
+        border-radius: 10px;
+        margin-bottom: 14px;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        flex-wrap: wrap;
+      }
+
+      .bs-toggle {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--ikigai-brown);
+      }
+
+      .bs-toggle input {
+        width: 18px;
+        height: 18px;
+        accent-color: var(--ikigai-brown);
+        cursor: pointer;
+      }
+
+      .table-wrapper {
+        max-height: 310px;
+        overflow-y: auto;
+        border: 1px solid #eee;
+        border-radius: 10px;
+        margin-bottom: 10px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+      }
+
+      th {
+        background: #f8f1e9;
+        color: var(--ikigai-brown);
+        font-family: 'Quicksand', sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        padding: 9px 6px;
+        position: sticky;
+        top: 0;
+        z-index: 5;
+        border-bottom: 2px solid var(--ikigai-gold);
+      }
+
+      td {
+        padding: 5px 5px;
+        border-bottom: 1px solid #f2f2f2;
+      }
+
+      .col-prod { width: 38%; }
+      .col-cant { width: 12%; }
+      .col-cu   { width: 15%; }
+      .col-sub  { width: 15%; }
+      .col-usd  { width: 14%; }
+      .col-del  { width: 6%; text-align: center; }
+
+      .btn-add {
+        background: #fffdf7;
+        color: var(--ikigai-brown);
+        border: 1.5px solid var(--ikigai-gold);
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-family: 'Quicksand', sans-serif;
+        font-weight: 700;
+        font-size: 0.85rem;
+        cursor: pointer;
+        transition: 0.2s;
+      }
+
+      .btn-add:hover {
+        background: var(--ikigai-gold);
+        color: white;
+      }
+
+      .btn-del {
+        background: none;
+        border: none;
+        color: #bbb;
+        cursor: pointer;
+        font-size: 14px;
+        padding: 4px;
+      }
+
+      .btn-del:hover { color: var(--danger-ikigai); }
+
+      .total-bar {
+        margin: 14px 0;
+        padding: 14px 20px;
+        background: var(--ikigai-brown);
+        color: white;
+        border-radius: 12px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+
+      .total-bar .label-tot {
+        font-family: 'Quicksand', sans-serif;
+        font-size: 0.85rem;
+        text-transform: uppercase;
+        opacity: 0.9;
+      }
+
+      .total-bar .val-usd {
+        font-family: 'Quicksand', sans-serif;
+        font-size: 1.6rem;
+        font-weight: 700;
+      }
+
+      .total-bar .val-bs {
+        color: var(--ikigai-gold);
+        font-weight: 600;
+        font-size: 0.9rem;
+      }
+
+      .actions {
+        display: grid;
+        grid-template-columns: 2fr 1fr;
+        gap: 10px;
+      }
+
+      .btn-primary {
+        padding: 14px;
+        background: var(--ikigai-brown);
+        color: white;
+        border: none;
+        border-radius: 10px;
+        cursor: pointer;
+        font-family: 'Quicksand', sans-serif;
+        font-weight: 700;
+        font-size: 0.95rem;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        transition: 0.2s;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: #3d1709;
+      }
+
+      .btn-primary:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+
+      .btn-secondary {
+        padding: 14px;
+        background: #e9ecef;
+        color: #555;
+        border: none;
+        border-radius: 10px;
+        cursor: pointer;
+        font-family: 'Quicksand', sans-serif;
+        font-weight: 700;
+        font-size: 0.85rem;
+        text-transform: uppercase;
+      }
+
+      .btn-secondary:hover { background: #dee2e6; }
+
+      .hint {
+        font-size: 11px;
+        color: #777;
+        margin-top: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="header">
+        <div>
+          <h2><i class="fas fa-truck-loading"></i> Entrada de Mercancía</h2>
+          <div class="hint">Puedes escribir Costo Unitario o Subtotal en cada fila; el otro se calcula solo.</div>
+        </div>
+        <div class="tasa-badge">
+          <i class="fas fa-coins"></i> Tasa Día: <?= tasaDia ?> Bs/$
+        </div>
+      </div>
+
+      <!-- Datos de Factura y Proveedor -->
+      <div class="grid-2">
+        <div>
+          <label><i class="fas fa-hashtag"></i> Nro. Factura Proveedor</label>
+          <input type="text" id="numFactura" placeholder="Ej: FAC-1234">
+        </div>
+        <div>
+          <label><i class="fas fa-building"></i> Nombre del Proveedor</label>
+          <select id="nombreProveedor">
+            <option value="">-- Seleccione proveedor --</option>
+            <? for (var p = 0; p < proveedores.length; p++) { ?>
+              <option value="<?= proveedores[p] ?>"><?= proveedores[p] ?></option>
+            <? } ?>
+          </select>
+        </div>
+      </div>
+
+      <!-- Condición de Pago, Vencimiento y Origen de Fondo -->
+      <div class="grid-3">
+        <div>
+          <label><i class="fas fa-hand-holding-usd"></i> Condición de Pago</label>
+          <select id="condicionPago" onchange="toggleCondicionPago()">
+            <option value="Credito">Crédito (Generar Deuda)</option>
+            <option value="Contado">Contado (Pagado)</option>
+          </select>
+        </div>
+        <div id="grupoVencimiento">
+          <label><i class="far fa-calendar-alt"></i> Fecha Vencimiento</label>
+          <input type="date" id="vencimiento">
+        </div>
+        <div id="grupoOrigenFondo" style="display:none;">
+          <label><i class="fas fa-wallet"></i> Origen de Fondo</label>
+          <select id="origenFondo">
+            <option value="Efectivo Dólares">Efectivo Dólares</option>
+            <option value="Efectivo Bolívares">Efectivo Bolívares</option>
+            <option value="Banco">Banco (Transferencia/PM)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Moneda / Tasa -->
+      <div class="bs-panel">
+        <label class="bs-toggle" for="checkBs">
+          <input type="checkbox" id="checkBs" onchange="toggleTasa()">
+          <span>¿Factura en Bolívares (Bs)?</span>
+        </label>
+        <div id="divTasa" style="display:none; flex: 1; min-width: 180px;">
+          <label>Tasa de Cambio de esta Factura (Bs/$)</label>
+          <input type="number" id="tasaCompra" step="0.01" value="<?= tasaDia ?>" oninput="recalcularTodo()">
+        </div>
+      </div>
+
+      <!-- Tabla Única Dinámica de Productos -->
+      <div class="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th class="col-prod" style="text-align:left;">Producto</th>
+              <th class="col-cant">Cant.</th>
+              <th class="col-cu" id="thCosto">Costo Unit. ($)</th>
+              <th class="col-sub" id="thSubtotal">Subtotal ($)</th>
+              <th class="col-usd">Total ($)</th>
+              <th class="col-del"></th>
+            </tr>
+          </thead>
+          <tbody id="cuerpoArticulos"></tbody>
+        </table>
+      </div>
+
+      <button type="button" class="btn-add" onclick="agregarFila()">
+        <i class="fas fa-plus"></i> Agregar Línea
+      </button>
+
+      <!-- Lista de Autocompletado -->
+      <datalist id="listaProductos">
+        <? for (var j = 0; j < productos.length; j++) { ?>
+          <option value="<?= productos[j] ?>">
+        <? } ?>
+      </datalist>
+
+      <!-- Totales -->
+      <div class="total-bar">
+        <div>
+          <div class="label-tot">Total Compra (USD)</div>
+          <div class="val-bs" id="totalCompraBs">0.00 Bs.</div>
+        </div>
+        <div class="val-usd">$ <span id="totalCompra">0.00</span></div>
+      </div>
+
+      <!-- Botones -->
+      <div class="actions">
+        <button type="button" class="btn-primary" id="btnGuardar" onclick="registrarCompra(this)">
+          <i class="fas fa-save"></i> Registrar Entrada de Stock
+        </button>
+        <button type="button" class="btn-secondary" onclick="limpiarFormulario()">
+          <i class="fas fa-broom"></i> Limpiar
+        </button>
+      </div>
+    </div>
+
+    <script>
+      const FILAS_INICIALES = 12;
+      const TASA_DIA_DEFAULT = parseFloat("<?= tasaDia ?>") || 1;
+
+      document.addEventListener('DOMContentLoaded', function() {
+        inicializarFilas();
+        toggleCondicionPago();
+      });
+
+      function inicializarFilas() {
+        const tbody = document.getElementById('cuerpoArticulos');
+        tbody.innerHTML = '';
+        for (let i = 0; i < FILAS_INICIALES; i++) {
+          agregarFila();
+        }
+      }
+
+      function agregarFila() {
+        const tbody = document.getElementById('cuerpoArticulos');
+        const tr = document.createElement('tr');
+        tr.className = 'item-row';
+        tr.innerHTML = `
+          <td><input list="listaProductos" class="p-desc" placeholder="Producto..."></td>
+          <td><input type="number" class="p-cant" value="0" min="0" step="any" oninput="onCambioCantidad(this)"></td>
+          <td><input type="number" class="p-costo" value="0" min="0" step="0.0001" oninput="onCambioCosto(this)"></td>
+          <td><input type="number" class="p-sub-orig" value="0" min="0" step="0.01" oninput="onCambioSubtotal(this)"></td>
+          <td><input type="number" class="p-total-usd readonly-field" readonly value="0.00"></td>
+          <td class="col-del">
+            <button type="button" class="btn-del" title="Eliminar fila" onclick="eliminarFila(this)">
+              <i class="fas fa-times"></i>
+            </button>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      }
+
+      function eliminarFila(btn) {
+        const tbody = document.getElementById('cuerpoArticulos');
+        if (tbody.rows.length > 1) {
+          btn.closest('tr').remove();
+          calcularTotalGeneral();
+        }
+      }
+
+      function toggleCondicionPago() {
+        const cond = document.getElementById('condicionPago').value;
+        const esContado = (cond === 'Contado');
+        document.getElementById('grupoOrigenFondo').style.display = esContado ? 'block' : 'none';
+      }
+
+      function toggleTasa() {
+        const isBs = document.getElementById('checkBs').checked;
+        document.getElementById('divTasa').style.display = isBs ? 'block' : 'none';
+        document.getElementById('thCosto').innerText = isBs ? 'Costo Unit. (Bs)' : 'Costo Unit. ($)';
+        document.getElementById('thSubtotal').innerText = isBs ? 'Subtotal (Bs)' : 'Subtotal ($)';
+        recalcularTodo();
+      }
+
+      function obtenerTasaActiva() {
+        const isBs = document.getElementById('checkBs').checked;
+        if (!isBs) return 1;
+        const tasa = parseFloat(document.getElementById('tasaCompra').value);
+        return (tasa && tasa > 0) ? tasa : 1;
+      }
+
+      function onCambioCantidad(input) {
+        const tr = input.closest('tr');
+        const cant = parseFloat(tr.querySelector('.p-cant').value) || 0;
+        const costo = parseFloat(tr.querySelector('.p-costo').value) || 0;
+        const subOrig = parseFloat(tr.querySelector('.p-sub-orig').value) || 0;
+
+        if (costo > 0) {
+          tr.querySelector('.p-sub-orig').value = (cant * costo).toFixed(2);
+        } else if (subOrig > 0 && cant > 0) {
+          tr.querySelector('.p-costo').value = (subOrig / cant).toFixed(4);
+        } else {
+          tr.querySelector('.p-sub-orig').value = '0.00';
+        }
+        actualizarTotalFila(tr);
+      }
+
+      function onCambioCosto(input) {
+        const tr = input.closest('tr');
+        const cant = parseFloat(tr.querySelector('.p-cant').value) || 0;
+        const costo = parseFloat(input.value) || 0;
+        tr.querySelector('.p-sub-orig').value = (cant * costo).toFixed(2);
+        actualizarTotalFila(tr);
+      }
+
+      function onCambioSubtotal(input) {
+        const tr = input.closest('tr');
+        const cant = parseFloat(tr.querySelector('.p-cant').value) || 0;
+        const subOrig = parseFloat(input.value) || 0;
+        if (cant > 0) {
+          tr.querySelector('.p-costo').value = (subOrig / cant).toFixed(4);
+        } else {
+          tr.querySelector('.p-costo').value = '0';
+        }
+        actualizarTotalFila(tr);
+      }
+
+      function actualizarTotalFila(tr) {
+        const cant = parseFloat(tr.querySelector('.p-cant').value) || 0;
+        const costoOrig = parseFloat(tr.querySelector('.p-costo').value) || 0;
+        const tasa = obtenerTasaActiva();
+        const totalUsd = (cant * costoOrig) / tasa;
+        tr.querySelector('.p-total-usd').value = totalUsd.toFixed(2);
+        calcularTotalGeneral();
+      }
+
+      function recalcularTodo() {
+        document.querySelectorAll('.item-row').forEach(tr => actualizarTotalFila(tr));
+      }
+
+      function calcularTotalGeneral() {
+        let totalUsd = 0;
+        document.querySelectorAll('.p-total-usd').forEach(input => {
+          totalUsd += parseFloat(input.value) || 0;
+        });
+        const tasaRef = document.getElementById('checkBs').checked
+          ? obtenerTasaActiva()
+          : TASA_DIA_DEFAULT;
+
+        document.getElementById('totalCompra').innerText = totalUsd.toFixed(2);
+        document.getElementById('totalCompraBs').innerText =
+          (totalUsd * tasaRef).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' Bs.';
+      }
+
+      function registrarCompra(btn) {
+        const numFactura = document.getElementById('numFactura').value.trim();
+        const nombreProveedor = document.getElementById('nombreProveedor').value.trim();
+        const condicion = document.getElementById('condicionPago').value;
+        const vencimiento = document.getElementById('vencimiento').value;
+        const origenFondo = condicion === 'Contado' ? document.getElementById('origenFondo').value : '';
+        const isBs = document.getElementById('checkBs').checked;
+        const tasa = parseFloat(document.getElementById('tasaCompra').value);
+
+        if (!numFactura) return alert('Por favor ingrese el número de factura.');
+        if (!nombreProveedor) return alert('Por favor seleccione un proveedor.');
+        if (condicion === 'Credito' && !vencimiento) return alert('Por favor indique la fecha de vencimiento para una compra a crédito.');
+        if (isBs && (isNaN(tasa) || tasa <= 0)) return alert('Por favor ingrese una tasa de cambio válida mayor a 0.');
+
+        const articulos = [];
+        document.querySelectorAll('.item-row').forEach(row => {
+          const d = row.querySelector('.p-desc').value.trim();
+          const c = parseFloat(row.querySelector('.p-cant').value) || 0;
+          const costoOrig = parseFloat(row.querySelector('.p-costo').value) || 0;
+
+          if (d !== '' && c > 0) {
+            const costoFinalUsd = isBs ? (costoOrig / tasa) : costoOrig;
+            articulos.push({
+              descripcion: d,
+              cantidad: c,
+              costo: Number(costoFinalUsd.toFixed(4))
+            });
+          }
+        });
+
+        if (articulos.length === 0) {
+          return alert('Debe ingresar al menos un producto con cantidad mayor a 0.');
+        }
+
+        const payload = {
+          numFactura: numFactura,
+          nombreProveedor: nombreProveedor,
+          vencimiento: vencimiento,
+          condicion: condicion,
+          origenFondo: origenFondo,
+          articulos: articulos
+        };
+
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando...';
+
+        google.script.run
+          .withSuccessHandler(function(res) {
+            alert(res);
+            google.script.host.close();
+          })
+          .withFailureHandler(function(err) {
+            alert('Error: ' + err.message);
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-save"></i> Registrar Entrada de Stock';
+          })
+          .guardarCompraProveedor(payload);
+      }
+
+      function limpiarFormulario() {
+        if (!confirm('¿Desea limpiar todos los campos?')) return;
+        document.getElementById('numFactura').value = '';
+        document.getElementById('nombreProveedor').value = '';
+        document.getElementById('vencimiento').value = '';
+        document.getElementById('condicionPago').value = 'Credito';
+        document.getElementById('checkBs').checked = false;
+        document.getElementById('tasaCompra').value = TASA_DIA_DEFAULT;
+        toggleCondicionPago();
+        toggleTasa();
+        inicializarFilas();
+        calcularTotalGeneral();
+      }
+    </script>
+  </body>
+</html>

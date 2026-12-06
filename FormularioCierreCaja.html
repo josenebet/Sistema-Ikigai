@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;700&family=Open+Sans:wght@400;600&display=swap" rel="stylesheet">
+    <style>
+      :root {
+        --ikigai-brown: #5C230E;
+        --ikigai-gold: #D49E24;
+        --ikigai-bg: #F9F9F9;
+      }
+      body { font-family: 'Open Sans', sans-serif; padding: 20px; background: var(--ikigai-bg); color: #333;}
+      .card { background: white; padding: 30px; border-radius: 15px; box-shadow: 0 10px 30px rgba(92, 35, 14, 0.1); max-width: 500px; margin: auto; border-top: 6px solid var(--ikigai-brown);}
+      .brand-header { text-align: center; margin-bottom: 25px;}
+      .brand-header h2 { color: var(--ikigai-brown); margin: 0; font-family: 'Quicksand', sans-serif; font-weight: 700; text-transform: uppercase; letter-spacing: 2px;}
+      .datetime-display { text-align: center; background: #fdf2f0; padding: 10px; border-radius: 8px; margin-bottom: 25px; color: var(--ikigai-brown); font-weight: 600; border: 1px solid #eee;}
+      .input-group { margin-bottom: 20px; position: relative; }
+      .input-group label { display: block; margin-bottom: 8px; font-weight: 600; color: #555; font-size: 0.9em;}
+      .input-group i { position: absolute; left: 15px; top: 38px; color: var(--ikigai-gold);}
+      /* CAMBIO: Estilo para el input de fecha */
+      input[type="number"], input[type="date"] {
+        width: 100%; padding: 12px 12px 12px 40px; border: 2px solid #eee; border-radius: 8px; font-size: 16px; transition: all 0.3s; box-sizing: border-box;
+      }
+      input:focus { border-color: var(--ikigai-gold); outline: none; box-shadow: 0 0 8px rgba(212, 158, 36, 0.2);}
+      .btn-save { width: 100%; background: var(--ikigai-brown); color: white; border: none; padding: 15px; border-radius: 8px; font-size: 16px; font-weight: 700; cursor: pointer; transition: all 0.3s; margin-top: 10px;}
+      .btn-save:hover { background: #451a0a; transform: translateY(-2px); box-shadow: 0 5px 15px rgba(92, 35, 14, 0.3);}
+      .loading { opacity: 0.7; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="brand-header">
+        <h2>Ikigai Foods</h2>
+        <p style="color: #888; font-size: 0.9em;">Cierre de Caja Diario</p>
+      </div>
+
+      <div class="datetime-display" id="reloj">Cargando...</div>
+
+      <div class="input-group">
+        <label><i class="far fa-calendar-alt"></i> Fecha del Cierre</label>
+        <input type="date" id="fechaCierre" required>
+      </div>
+
+      <div class="input-group">
+        <label><i class="fas fa-money-bill-wave"></i> Efectivo en Bolívares (Bs)</label>
+        <input type="number" id="efectivoBs" placeholder="0.00" step="0.01">
+      </div>
+
+      <div class="input-group">
+        <label><i class="fas fa-dollar-sign"></i> Efectivo en Dólares ($)</label>
+        <input type="number" id="efectivoUsd" placeholder="0.00" step="0.01">
+      </div>
+
+      <div class="input-group">
+        <label><i class="fas fa-credit-card"></i> Ventas Punto de Venta (Bs)</label>
+        <input type="number" id="puntoBs" placeholder="0.00" step="0.01">
+      </div>
+
+      <button class="btn-save" id="btnGuardar" onclick="guardarCierre()">
+        <i class="fas fa-lock"></i> Guardar Cierre de Caja
+      </button>
+    </div>
+
+    <script>
+      function actualizarReloj() {
+        const ahora = new Date();
+        
+        // NUEVO: Asignar fecha actual por defecto si el campo está vacío
+        const fechaInput = document.getElementById('fechaCierre');
+        if(!fechaInput.value) {
+           fechaInput.value = ahora.toISOString().split('T')[0];
+        }
+
+        const opciones = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+        const fechaTexto = ahora.toLocaleDateString('es-ES', opciones);
+        const horaTexto = ahora.toLocaleTimeString('es-ES');
+        document.getElementById('reloj').innerText = fechaTexto + " | " + horaTexto;
+      }
+      
+      setInterval(actualizarReloj, 1000);
+      actualizarReloj();
+
+      function guardarCierre() {
+        const btn = document.getElementById('btnGuardar');
+        
+        // CAMBIO: Captura de la fecha seleccionada
+        const fechaSeleccionada = document.getElementById('fechaCierre').value;
+        
+        if (!fechaSeleccionada) {
+          alert("Por favor, seleccione una fecha para el cierre.");
+          return;
+        }
+
+        const montos = {
+          fechaManual: fechaSeleccionada,
+          bs: parseFloat(document.getElementById('efectivoBs').value) || 0,
+          usd: parseFloat(document.getElementById('efectivoUsd').value) || 0,
+          punto: parseFloat(document.getElementById('puntoBs').value) || 0
+        };
+
+        if (montos.bs === 0 && montos.usd === 0 && montos.punto === 0) {
+          alert("Por favor, ingrese al menos un monto.");
+          return;
+        }
+
+        if(!confirm("¿Está seguro de cerrar la caja para la fecha " + fechaSeleccionada + "?")) return;
+
+        btn.classList.add('loading');
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando...';
+
+        google.script.run
+          .withSuccessHandler(function(response) {
+            alert("✅ Cierre guardado exitosamente");
+            google.script.host.close();
+          })
+          .withFailureHandler(function(err) {
+            alert("❌ Error: " + err);
+            btn.classList.remove('loading');
+            btn.innerHTML = '<i class="fas fa-lock"></i> Guardar Cierre de Caja';
+          })
+          .registrarCierreCaja(montos);
+      }
+    </script>
+  </body>
+</html>
