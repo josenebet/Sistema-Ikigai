@@ -480,8 +480,8 @@ function obtenerReporteCuentasPorCobrar() {
 
 function mostrarResumenVentas() {
   var html = HtmlService.createTemplateFromFile('ResumenVentas').evaluate()
-      .setWidth(600)
-      .setHeight(500)
+      .setWidth(620)
+      .setHeight(660)
       .setTitle('Resumen de Ventas y Créditos');
   SpreadsheetApp.getUi().showModalDialog(html, 'Resumen Financiero');
 }
@@ -490,34 +490,73 @@ function obtenerDatosResumen(filtros) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var hojaVentas = ss.getSheetByName("Ventas");
   var datos = hojaVentas.getDataRange().getValues();
-  
+
   var totales = {
-    pagado: 0, credito: 0, totalGeneral: 0,
-    efectivoBs: 0, efectivoUsd: 0, // Separamos los efectivos
-    pagoMovil: 0, otro: 0, puntoVenta: 0,
-    detallePagado: [], detalleCredito: []
+    pagado: 0,
+    credito: 0,
+    totalGeneral: 0,
+    efectivoBs: 0,
+    efectivoUsd: 0,
+    pagoMovil: 0,
+    puntoVenta: 0,
+    mixto: 0,
+    banco: 0,
+    otro: 0,
+    anuladas: 0,
+    cantAnuladas: 0,
+    detallePagado: [],
+    detalleCredito: []
   };
 
-  var fInicio = new Date(filtros.inicio + "T00:00:00");
-  var fFin = new Date(filtros.fin + "T23:59:59");
+  // Normaliza tildes y mayúsculas (ej: "Pago Móvil" -> "PAGO MOVIL")
+  var normalizar = function(txt) {
+    return (txt || "").toString()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toUpperCase()
+      .trim();
+  };
 
-  for (var i = 1; i < datos.length; i++) {
+  // Parseo de fechas en hora local para evitar desfases UTC
+  var pIni = filtros.inicio.split('-');
+  var pFin = filtros.fin.split('-');
+  var fInicio = new Date(Number(pIni[0]), Number(pIni[1]) - 1, Number(pIni[2]), 0, 0, 0, 0);
+  var fFin = new Date(Number(pFin[0]), Number(pFin[1]) - 1, Number(pFin[2]), 23, 59, 59, 999);
+
+  var mapaPagado = {};
+  var mapaCredito = {};
+  var facturasAnuladas = {};
+
+  // Empieza en i = 0 porque la hoja Ventas no tiene fila de encabezado
+  for (var i = 0; i < datos.length; i++) {
     var fila = datos[i];
-    var fVenta = new Date(fila[1]);
+    if (!fila[1]) continue;
+
+    var fVenta = (fila[1] instanceof Date) ? fila[1] : new Date(fila[1]);
+    if (isNaN(fVenta.getTime())) continue;
 
     if (fVenta >= fInicio && fVenta <= fFin) {
-      var montoRaw = fila[7].toString().replace('$', '').replace(',', '.').trim();
+      var montoRaw = fila[7] !== undefined && fila[7] !== null
+        ? fila[7].toString().replace('$', '').replace(',', '.').trim()
+        : "0";
       var monto = parseFloat(montoRaw) || 0;
-      
-      var estado = fila[8].toString().toUpperCase().trim();
-      var metodo = fila[9] ? fila[9].toString().toUpperCase().trim() : "";
-      var info = { fac: fila[0], cli: fila[2], monto: monto };
+
+      var estado = normalizar(fila[8]);
+      var metodoOriginal = fila[9] ? fila[9].toString().trim() : "Sin método";
+      var metodo = normalizar(metodoOriginal);
+      var facKey = fila[0] !== "" && fila[0] !== null && fila[0] !== undefined
+        ? fila[0].toString()
+        : "Fila-" + (i + 1);
+      var cli = fila[2] ? fila[2].toString() : "";
 
       if (estado === "PAGADO") {
         totales.pagado += monto;
-        totales.detallePagado.push(info);
-        
-        // Nueva lógica de detección basada en tus nuevas opciones
+
+        if (!mapaPagado[facKey]) {
+          mapaPagado[facKey] = { fac: facKey, cli: cli, metodo: metodoOriginal, monto: 0 };
+        }
+        mapaPagado[facKey].monto += monto;
+
         if (metodo.includes("PUNTO")) {
           totales.puntoVenta += monto;
         } else if (metodo.includes("PAGO MOVIL")) {
@@ -526,16 +565,32 @@ function obtenerDatosResumen(filtros) {
           totales.efectivoBs += monto;
         } else if (metodo.includes("DOLARES")) {
           totales.efectivoUsd += monto;
+        } else if (metodo.includes("MIXTO")) {
+          totales.mixto += monto;
+        } else if (metodo.includes("BANCO")) {
+          totales.banco += monto;
         } else {
           totales.otro += monto;
         }
       } else if (estado === "CREDITO") {
         totales.credito += monto;
-        totales.detalleCredito.push(info);
+
+        if (!mapaCredito[facKey]) {
+          mapaCredito[facKey] = { fac: facKey, cli: cli, metodo: metodoOriginal, monto: 0 };
+        }
+        mapaCredito[facKey].monto += monto;
+      } else if (estado === "ANULADA") {
+        totales.anuladas += monto;
+        facturasAnuladas[facKey] = true;
       }
-      totales.totalGeneral += monto;
     }
   }
+
+  totales.totalGeneral = totales.pagado + totales.credito;
+  totales.cantAnuladas = Object.keys(facturasAnuladas).length;
+  totales.detallePagado = Object.keys(mapaPagado).map(function(k) { return mapaPagado[k]; });
+  totales.detalleCredito = Object.keys(mapaCredito).map(function(k) { return mapaCredito[k]; });
+
   return totales;
 }
 
@@ -802,10 +857,12 @@ function registrarPago(datos) {
   // 2. Sincronizar con Hoja Ventas (Si ya se pagó completo)
   if (nuevoEstatus === "PAGADO") {
     var datosVentas = sheetVentas.getDataRange().getValues();
-    for (var i = 1; i < datosVentas.length; i++) {
-      // Si coincide factura (Col A) y el estado actual es CREDITO
+    for (var i = 0; i < datosVentas.length; i++) {
       if (datosVentas[i][0] == numFactura) {
         sheetVentas.getRange(i + 1, 9).setValue("PAGADO"); // Col I: Estado
+        if (datos.obs) {
+          sheetVentas.getRange(i + 1, 10).setValue(datos.obs); // Col J: Método real de cobro
+        }
       }
     }
   }
@@ -842,16 +899,18 @@ function procesarMultiplesPagos(listaPagos) {
     sheetCobranza.getRange(fila, 8).setValue(nuevoSaldo);        // Saldo
     sheetCobranza.getRange(fila, 9).setValue(nuevoEstatus);      // Estatus
     sheetCobranza.getRange(fila, 10).setValue(fecha);            // Fecha Pago
-    sheetCobranza.getRange(fila, 11).setValue("Pago en cascada global");
+    sheetCobranza.getRange(fila, 11).setValue(pago.obs || "Pago en cascada");
 
-    // 2. Sincronizar con Ventas si se completó el pago
+    // 2. Sincronizar con Ventas si se completó el pago (todas las filas de la factura)
     if (nuevoEstatus === "PAGADO") {
       var facturaNum = sheetCobranza.getRange(fila, 2).getValue();
       var datosVentas = sheetVentas.getDataRange().getValues();
-      for (var j = 1; j < datosVentas.length; j++) {
+      for (var j = 0; j < datosVentas.length; j++) {
         if (datosVentas[j][0] == facturaNum) {
           sheetVentas.getRange(j + 1, 9).setValue("PAGADO");
-          break;
+          if (pago.obs) {
+            sheetVentas.getRange(j + 1, 10).setValue(pago.obs);
+          }
         }
       }
     }

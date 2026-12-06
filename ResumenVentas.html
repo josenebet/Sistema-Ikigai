@@ -116,7 +116,7 @@
     <h3 id="tituloDetalle" style="margin-top:0; font-family: 'Quicksand', sans-serif;">Detalle de Facturas</h3>
     <div class="lista-scroll">
       <table>
-        <thead><tr><th>Fac#</th><th>Cliente</th><th>Monto</th></tr></thead>
+        <thead><tr><th>Fac#</th><th>Cliente</th><th>Método</th><th>Monto</th></tr></thead>
         <tbody id="bodyDetalle"></tbody>
       </table>
     </div>
@@ -149,6 +149,8 @@
           <div class="desglose-item"><span>💵 Efectivo $:</span> <span id="valEfecUsd">$ 0.00</span></div>
           <div class="desglose-item"><span>📱 Pago Móvil:</span> <span id="valPM">$ 0.00</span></div>
           <div class="desglose-item"><span>💳 Punto de Venta:</span> <span id="valPunto">$ 0.00</span></div>
+          <div class="desglose-item"><span>🔀 Pago Mixto:</span> <span id="valMixto">$ 0.00</span></div>
+          <div class="desglose-item" id="rowBanco" style="display:none;"><span>🏦 Banco (Cobranza):</span> <span id="valBanco">$ 0.00</span></div>
           <div class="desglose-item"><span>❓ Otro:</span> <span id="valOtro">$ 0.00</span></div>
         </div>
       </div>
@@ -165,6 +167,7 @@
           <div class="label">Ventas Brutas Totales</div>
           <div class="monto" id="txtTotal" style="color: var(--ikigai-brown);">$ 0.00</div>
         </div>
+        <div id="infoAnuladas" style="display:none; margin-top:8px; font-size:12px; color:#999;"></div>
       </div>
 
     </div>
@@ -173,8 +176,20 @@
   <script>
     let datosGlobales = null;
 
+    function fechaHoyLocal() {
+      const d = new Date();
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function fmt(n) {
+      return '$ ' + (parseFloat(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
     window.onload = function() {
-      const hoy = new Date().toISOString().split('T')[0];
+      const hoy = fechaHoyLocal();
       document.getElementById('fechaInicio').value = hoy;
       document.getElementById('fechaFin').value = hoy;
     };
@@ -195,17 +210,34 @@
         .withSuccessHandler(function(data) {
           datosGlobales = data;
           document.getElementById('resultados').style.display = 'block';
-          
-          document.getElementById('txtPagado').innerText = '$ ' + data.pagado.toLocaleString('en-US', {minimumFractionDigits: 2});
-          document.getElementById('txtCredito').innerText = '$ ' + data.credito.toLocaleString('en-US', {minimumFractionDigits: 2});
-          document.getElementById('txtTotal').innerText = '$ ' + data.totalGeneral.toLocaleString('en-US', {minimumFractionDigits: 2});
-          
-          document.getElementById('valEfecBs').innerText = '$ ' + data.efectivoBs.toLocaleString('en-US', {minimumFractionDigits: 2});
-          document.getElementById('valEfecUsd').innerText = '$ ' + data.efectivoUsd.toLocaleString('en-US', {minimumFractionDigits: 2});
-          document.getElementById('valPM').innerText = '$ ' + data.pagoMovil.toLocaleString('en-US', {minimumFractionDigits: 2});
-          document.getElementById('valPunto').innerText = '$ ' + data.puntoVenta.toLocaleString('en-US', {minimumFractionDigits: 2});
-          document.getElementById('valOtro').innerText = '$ ' + data.otro.toLocaleString('en-US', {minimumFractionDigits: 2});
-          
+
+          document.getElementById('txtPagado').innerText = fmt(data.pagado);
+          document.getElementById('txtCredito').innerText = fmt(data.credito);
+          document.getElementById('txtTotal').innerText = fmt(data.totalGeneral);
+
+          document.getElementById('valEfecBs').innerText = fmt(data.efectivoBs);
+          document.getElementById('valEfecUsd').innerText = fmt(data.efectivoUsd);
+          document.getElementById('valPM').innerText = fmt(data.pagoMovil);
+          document.getElementById('valPunto').innerText = fmt(data.puntoVenta);
+          document.getElementById('valMixto').innerText = fmt(data.mixto);
+          document.getElementById('valOtro').innerText = fmt(data.otro);
+
+          const rowBanco = document.getElementById('rowBanco');
+          if ((data.banco || 0) > 0) {
+            rowBanco.style.display = 'flex';
+            document.getElementById('valBanco').innerText = fmt(data.banco);
+          } else {
+            rowBanco.style.display = 'none';
+          }
+
+          const infoAnuladas = document.getElementById('infoAnuladas');
+          if ((data.cantAnuladas || 0) > 0) {
+            infoAnuladas.style.display = 'block';
+            infoAnuladas.innerText = `Excluidas: ${data.cantAnuladas} factura(s) anulada(s) (${fmt(data.anuladas)})`;
+          } else {
+            infoAnuladas.style.display = 'none';
+          }
+
           btn.innerText = "GENERAR RESUMEN";
           btn.disabled = false;
         })
@@ -219,26 +251,26 @@
 
     function mostrarDetalle(tipo) {
       if (!datosGlobales) return;
-      
+
       const modal = document.getElementById('modalDetalle');
       const overlay = document.getElementById('overlay');
       const body = document.getElementById('bodyDetalle');
       const titulo = document.getElementById('tituloDetalle');
-      
+
       const lista = (tipo === 'PAGADO') ? datosGlobales.detallePagado : datosGlobales.detalleCredito;
-      
-      titulo.innerText = "Facturas: " + tipo;
+
+      titulo.innerText = "Facturas: " + tipo + " (" + lista.length + ")";
       titulo.style.color = (tipo === 'PAGADO') ? '#2ecc71' : '#f1c40f';
-      
+
       body.innerHTML = "";
       if (lista.length === 0) {
-        body.innerHTML = "<tr><td colspan='3' style='text-align:center; padding: 20px;'>No hay registros en este periodo</td></tr>";
+        body.innerHTML = "<tr><td colspan='4' style='text-align:center; padding: 20px;'>No hay registros en este periodo</td></tr>";
       } else {
         lista.forEach(f => {
-          body.innerHTML += `<tr><td>${f.fac}</td><td>${f.cli}</td><td><strong>$${f.monto.toLocaleString('en-US', {minimumFractionDigits: 2})}</strong></td></tr>`;
+          body.innerHTML += `<tr><td>#${f.fac}</td><td>${f.cli}</td><td>${f.metodo || ''}</td><td><strong>${fmt(f.monto)}</strong></td></tr>`;
         });
       }
-      
+
       modal.style.display = 'block';
       overlay.style.display = 'block';
     }
