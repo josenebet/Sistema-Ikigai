@@ -148,10 +148,31 @@
   box-shadow: 0 4px 15px rgba(92, 35, 14, 0.2);
 }
 
-.btn-registrar:hover { 
+.btn-registrar:hover:not(:disabled) { 
   background: #3d1709; 
   transform: translateY(-2px); 
   box-shadow: 0 6px 20px rgba(92, 35, 14, 0.3); 
+}
+
+.btn-registrar:disabled,
+button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+.btn-add-line {
+  background: #fff8ec;
+  color: var(--ikigai-brown);
+  border: 1px dashed var(--ikigai-gold);
+  padding: 10px;
+  margin-top: 6px;
+  font-size: 0.85rem;
+}
+.btn-add-line:hover:not(:disabled) {
+  background: #fdf2dc;
+  color: var(--ikigai-brown);
 }
 
 /* Botón Limpiar con separación extra */
@@ -222,24 +243,24 @@
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
           <div class="form-group">
             <label>Efectivo USD $</label>
-            <input type="number" id="mixDolar" value="0" oninput="validarSumaMixta()">
+            <input type="number" id="mixDolar" value="0" min="0" step="0.01" oninput="validarSumaMixta()">
           </div>
           <div class="form-group">
             <label>Efectivo Bs</label>
-            <input type="number" id="mixEfectivoBs" value="0" oninput="validarSumaMixta()">
+            <input type="number" id="mixEfectivoBs" value="0" min="0" step="0.01" oninput="validarSumaMixta()">
           </div>
           <div class="form-group">
             <label>Punto de Venta Bs</label>
-            <input type="number" id="mixPunto" value="0" oninput="validarSumaMixta()">
+            <input type="number" id="mixPunto" value="0" min="0" step="0.01" oninput="validarSumaMixta()">
           </div>
           <div class="form-group">
             <label>Pago Móvil Bs</label>
-            <input type="number" id="mixPM" value="0" oninput="validarSumaMixta()">
+            <input type="number" id="mixPM" value="0" min="0" step="0.01" oninput="validarSumaMixta()">
           </div>
         </div>
         <div style="background: white; padding: 10px; border-radius: 8px; margin-top: 5px; text-align: center;">
           <label style="color: var(--danger-ikigai);">Restante a CRÉDITO ($):</label>
-          <input type="number" id="mixCredito" class="readonly-field" readonly value="0" style="font-size: 1.2rem; border: none; text-align: center;">
+          <input type="number" id="mixCredito" class="readonly-field" readonly value="0.00" style="font-size: 1.2rem; border: none; text-align: center;">
         </div>
       </div>
 
@@ -265,6 +286,10 @@
         <? } ?>
       </div>
 
+      <button type="button" class="btn-add-line" id="btnAddLinea" onclick="agregarFila()">
+        <i class="fas fa-plus-circle"></i> Agregar Línea de Producto
+      </button>
+
       <!-- Totales -->
       <div class="total-section">
         <div class="total-group">
@@ -277,11 +302,11 @@
         </div>
       </div>
 
-      <button class="btn-registrar" onclick="registrar()">
+      <button id="btnRegistrar" class="btn-registrar" onclick="registrar()">
         <i class="fas fa-file-invoice-dollar"></i> Procesar Venta
       </button>
 
-      <button class="btn-clear" onclick="limpiarVenta()"><i class="fas fa-trash"></i> Limpiar Todo</button>
+      <button id="btnLimpiar" class="btn-clear" onclick="limpiarVenta()"><i class="fas fa-trash"></i> Limpiar Todo</button>
 
       <!-- DataLists -->
       <datalist id="listaClientes">
@@ -299,6 +324,13 @@
 
     <script>
       document.getElementById('fechaActual').innerText = new Date().toLocaleDateString();
+      let procesandoVenta = false;
+
+      function parseNum(val) {
+        if (val === undefined || val === null || val === "") return 0;
+        const n = parseFloat(val.toString().replace(",", "."));
+        return isNaN(n) ? 0 : n;
+      }
 
       function validarCliente() {
         const nombreInput = document.getElementById('txtCliente').value;
@@ -320,7 +352,7 @@
 
         for (let i = 0; i < opciones.length; i++) {
           if (opciones[i].value === nombreProd) {
-            precio = parseFloat(opciones[i].getAttribute('data-precio'));
+            precio = parseNum(opciones[i].getAttribute('data-precio'));
             break;
           }
         }
@@ -330,9 +362,9 @@
 
       function calcularSubtotal(elemento) {
         const fila = elemento.closest('.item-row');
-        let cant = parseFloat(fila.querySelector('.p-cant').value) || 0;
-        let prec = parseFloat(fila.querySelector('.p-precio').value) || 0;
-        const tasa = parseFloat(document.getElementById('tasaValor').value) || 1;
+        let cant = parseNum(fila.querySelector('.p-cant').value);
+        let prec = parseNum(fila.querySelector('.p-precio').value);
+        const tasa = parseNum(document.getElementById('tasaValor').value) || 1;
         
         const subtotalUsd = cant * prec;
         const subtotalBs = subtotalUsd * tasa;
@@ -345,9 +377,9 @@
 
       function calcularTotalGeneral() {
         let totalUsd = 0;
-        const tasa = parseFloat(document.getElementById('tasaValor').value) || 1;
+        const tasa = parseNum(document.getElementById('tasaValor').value) || 1;
         document.querySelectorAll('.p-subtotal').forEach(input => {
-          totalUsd += parseFloat(input.value) || 0;
+          totalUsd += parseNum(input.value);
         });
         const totalBs = totalUsd * tasa;
         document.getElementById('grandTotal').innerText = totalUsd.toFixed(2);
@@ -367,13 +399,13 @@
 
       function validarSumaMixta() {
         if (!document.getElementById('chkPagoMixto').checked) return;
-        const totalFacturaUsd = parseFloat(document.getElementById('grandTotal').innerText) || 0;
-        const tasa = parseFloat(document.getElementById('tasaValor').value) || 1;
+        const totalFacturaUsd = parseNum(document.getElementById('grandTotal').innerText);
+        const tasa = parseNum(document.getElementById('tasaValor').value) || 1;
         
-        const mDolar = parseFloat(document.getElementById('mixDolar').value) || 0;
-        const mEfecBs = (parseFloat(document.getElementById('mixEfectivoBs').value) || 0) / tasa;
-        const mPunto = (parseFloat(document.getElementById('mixPunto').value) || 0) / tasa;
-        const mPM = (parseFloat(document.getElementById('mixPM').value) || 0) / tasa;
+        const mDolar = Math.max(0, parseNum(document.getElementById('mixDolar').value));
+        const mEfecBs = Math.max(0, parseNum(document.getElementById('mixEfectivoBs').value)) / tasa;
+        const mPunto = Math.max(0, parseNum(document.getElementById('mixPunto').value)) / tasa;
+        const mPM = Math.max(0, parseNum(document.getElementById('mixPM').value)) / tasa;
         
         const totalAbonadoUsd = mDolar + mEfecBs + mPunto + mPM;
         let remanenteUsd = totalFacturaUsd - totalAbonadoUsd;
@@ -381,42 +413,62 @@
         document.getElementById('mixCredito').value = Math.max(0, remanenteUsd).toFixed(2);
       }
 
+      function setEstadoProcesando(activo) {
+        procesandoVenta = activo;
+        const btnReg = document.getElementById('btnRegistrar');
+        const btnLimp = document.getElementById('btnLimpiar');
+        const btnAdd = document.getElementById('btnAddLinea');
+        if (btnReg) {
+          btnReg.disabled = activo;
+          btnReg.innerHTML = activo
+            ? '<i class="fas fa-spinner fa-spin"></i> Procesando Venta...'
+            : '<i class="fas fa-file-invoice-dollar"></i> Procesar Venta';
+        }
+        if (btnLimp) btnLimp.disabled = activo;
+        if (btnAdd) btnAdd.disabled = activo;
+      }
+
       function registrar() {
+        if (procesandoVenta) return;
+
         const articulos = [];
         const filas = document.querySelectorAll('.item-row');
         
         filas.forEach(row => {
-          const desc = row.querySelector('.p-desc').value;
-          const cant = parseFloat(row.querySelector('.p-cant').value) || 0;
-          const prec = parseFloat(row.querySelector('.p-precio').value) || 0;
+          const desc = row.querySelector('.p-desc').value.trim();
+          const cant = parseNum(row.querySelector('.p-cant').value);
+          const prec = parseNum(row.querySelector('.p-precio').value);
           if (desc && cant > 0) {
             articulos.push({descripcion: desc, cantidad: cant, precio: prec});
           }
         });
 
-        if (articulos.length === 0) return alert("Seleccione al menos un producto.");
+        if (articulos.length === 0) return alert("Seleccione al menos un producto con cantidad mayor a cero.");
         if (!document.getElementById('txtCI').value) return alert("Seleccione un cliente válido de la lista.");
 
-        // Lógica de envío simplificada (mantiene tus variables originales)
         const esMixto = document.getElementById('chkPagoMixto').checked;
-        const tasa = parseFloat(document.getElementById('tasaValor').value) || 1;
-        const totalFacturaUsd = parseFloat(document.getElementById('grandTotal').innerText) || 0;
+        const tasa = parseNum(document.getElementById('tasaValor').value) || 1;
+        const totalFacturaUsd = parseNum(document.getElementById('grandTotal').innerText);
 
         let payload = {
-          cliente: document.getElementById('txtCliente').value,
+          cliente: document.getElementById('txtCliente').value.trim(),
           ci: document.getElementById('txtCI').value,
           articulos: articulos,
           esMixto: esMixto
         };
 
         if (esMixto) {
-          const d = parseFloat(document.getElementById('mixDolar').value) || 0;
-          const eb = parseFloat(document.getElementById('mixEfectivoBs').value) || 0;
-          const p = parseFloat(document.getElementById('mixPunto').value) || 0;
-          const pm = parseFloat(document.getElementById('mixPM').value) || 0;
+          const d = parseNum(document.getElementById('mixDolar').value);
+          const eb = parseNum(document.getElementById('mixEfectivoBs').value);
+          const p = parseNum(document.getElementById('mixPunto').value);
+          const pm = parseNum(document.getElementById('mixPM').value);
+          if (d < 0 || eb < 0 || p < 0 || pm < 0) {
+            return alert("Los montos del desglose mixto no pueden ser negativos.");
+          }
+          const sumaAbonada = d + (eb / tasa) + (p / tasa) + (pm / tasa);
           payload.metodoPago = "MIXTO";
-          payload.montoPagado = d + (eb / tasa) + (p / tasa) + (pm / tasa);
-          payload.montoCredito = parseFloat(document.getElementById('mixCredito').value) || 0;
+          payload.montoPagado = Math.round(Math.min(totalFacturaUsd, sumaAbonada) * 100) / 100;
+          payload.montoCredito = Math.max(0, Math.round((totalFacturaUsd - payload.montoPagado) * 100) / 100);
           payload.estadoFactura = payload.montoCredito > 0.01 ? "CREDITO" : "PAGADO";
           payload.detallePago = `USD:${d}$ | EfecBs:${eb} | Punto:${p} | PM:${pm}`;
         } else {
@@ -427,54 +479,66 @@
           payload.detallePago = payload.metodoPago;
         }
 
-        google.script.run.withSuccessHandler(res => {
-          alert(res);
-          limpiarVenta();
-        }).guardarFacturaMultiple(payload);
+        setEstadoProcesando(true);
+
+        google.script.run
+          .withSuccessHandler(res => {
+            setEstadoProcesando(false);
+            const msg = (res && typeof res === 'object') ? res.mensaje : res;
+            const sigNum = (res && typeof res === 'object') ? res.siguienteFactura : null;
+            alert(msg);
+            resetearFormularioVenta(sigNum);
+          })
+          .withFailureHandler(err => {
+            setEstadoProcesando(false);
+            alert("Error al procesar la venta: " + (err && err.message ? err.message : err));
+          })
+          .guardarFacturaMultiple(payload);
+      }
+
+      function resetearFormularioVenta(siguienteCorrelativo) {
+        try {
+          document.getElementById('txtCliente').value = "";
+          document.getElementById('txtCI').value = "";
+
+          const contenedor = document.getElementById('contenedor-items');
+          contenedor.innerHTML = "";
+          for (let i = 0; i < 10; i++) {
+            agregarFila();
+          }
+
+          document.getElementById('grandTotal').innerText = "0.00";
+          document.getElementById('totalBs').innerText = "0.00";
+
+          const chk = document.getElementById('chkPagoMixto');
+          if (chk) {
+            chk.checked = false;
+            togglePagoMixto();
+          }
+
+          const camposMix = ['mixDolar', 'mixEfectivoBs', 'mixPunto', 'mixPM', 'mixCredito'];
+          camposMix.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.value = id === 'mixCredito' ? "0.00" : "0";
+          });
+
+          document.getElementById('selEstado').value = "PAGADO";
+
+          if (siguienteCorrelativo) {
+            const titulo = document.getElementById('facturaTitulo');
+            if (titulo) titulo.innerText = "Factura Nro: " + siguienteCorrelativo;
+          } else {
+            actualizarCorrelativo();
+          }
+        } catch (error) {
+          console.error("Error al reiniciar formulario: ", error);
+        }
       }
 
       function limpiarVenta() {
-        if(confirm("¿Desea limpiar el formulario actual?")) {
-          try {
-      // 1. Limpiar datos del Cliente
-      document.getElementById('txtCliente').value = "";
-      document.getElementById('txtCI').value = "";
-
-      // 2. LIMPIAR FILAS DE PRODUCTOS
-      const contenedor = document.getElementById('contenedor-items');
-      contenedor.innerHTML = ""; // Borra todas las filas actuales
-
-      // 3. REGENERAR LAS 10 FILAS ORIGINALES (o las que desees)
-      for(let i=0; i<10; i++) {
-        agregarFila();
-      }
-
-      // 4. Resetear Totales
-      document.getElementById('grandTotal').innerText = "0.00";
-      document.getElementById('totalBs').innerText = "0.00";
-
-      // 5. Resetear Panel de Pago Mixto
-      const chk = document.getElementById('chkPagoMixto');
-      if (chk) {
-        chk.checked = false;
-        togglePagoMixto(); // Esto oculta el panel
-      }
-      
-      // Limpiar campos internos del pago mixto
-      const camposMix = ['mixDolar', 'mixEfectivoBs', 'mixPunto', 'mixPM', 'mixCredito'];
-      camposMix.forEach(id => {
-        const el = document.getElementById(id);
-        if(el) el.value = "0";
-      });
-
-      // 6. Actualizar el correlativo (Número de factura)
-      actualizarCorrelativo();
-      
-      console.log("Formulario limpiado con éxito.");
-    } catch (error) {
-      console.error("Error al limpiar: ", error);
-    }
-       
+        if (procesandoVenta) return;
+        if (confirm("¿Desea limpiar el formulario actual?")) {
+          resetearFormularioVenta(null);
         }
       }
 

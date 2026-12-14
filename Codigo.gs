@@ -15,6 +15,8 @@ function onOpen() {  var ui = SpreadsheetApp.getUi();
       .addItem('🔎 Gestion Factura', 'mostrarGestionAnulaciones')
       .addItem('🔎 Gestion Inventario', 'mostrarGestionInventario')
       .addItem('🔎 Consulta Clientes', 'mostrarConsultaCliente')
+      .addSeparator()
+      .addItem('🔄 Reconciliar Cobranza y Ventas', 'reconciliarCobranzaYVentas')
       .addToUi();
 
   // EJECUCIÓN AUTOMÁTICA AL ABRIR:
@@ -104,93 +106,184 @@ function mostrarFormulario() {
   
   var hojaProd = ss.getSheetByName("Productos");
   // Carga Descripción (Col B) y Precio (Col C)
-  htmlServ.productos = hojaProd.getRange(2, 2, hojaProd.getLastRow() - 1, 2).getValues();
+  htmlServ.productos = (hojaProd && hojaProd.getLastRow() > 1)
+    ? hojaProd.getRange(2, 2, hojaProd.getLastRow() - 1, 2).getValues()
+    : [];
   
   var hojaCli = ss.getSheetByName("Clientes");
   // Carga CI (Col A) y Nombre (Col B)
-  htmlServ.clientes = hojaCli.getRange(2, 1, hojaCli.getLastRow() - 1, 2).getValues();
+  htmlServ.clientes = (hojaCli && hojaCli.getLastRow() > 1)
+    ? hojaCli.getRange(2, 1, hojaCli.getLastRow() - 1, 2).getValues()
+    : [];
   
-  // CORRELATIVO en G1 y TASA en G2
+  // CORRELATIVO en B1 y TASA en B2
   var hojaSistema = ss.getSheetByName("Sistema");
-  htmlServ.proximaFactura = hojaSistema.getRange("B1").getValue(); // Antes era Productos!G1
-  htmlServ.tasaDia = hojaSistema.getRange("B2").getValue();
+  htmlServ.proximaFactura = hojaSistema.getRange("B1").getValue();
+  htmlServ.tasaDia = parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1;
 
   var html = htmlServ.evaluate().setWidth(950).setHeight(900).setTitle('Facturación');
   SpreadsheetApp.getUi().showModelessDialog(html, 'Registro de Ventas');
 }
 
 function guardarFacturaMultiple(datos) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var hojaVentas = ss.getSheetByName("Ventas");
-  var hojaSistema = ss.getSheetByName("Sistema");
-  var hojaProductos = ss.getSheetByName("Productos");
-  
-  // 1. Obtener correlativo y datos de productos
-  var numFac = hojaSistema.getRange("B1").getValue();
-  var rangoProductos = hojaProductos.getDataRange().getValues();
-  
-  // Función para formato latino 6,50
-  const toLatin = (val) => {
-    if (val === undefined || val === null) return "0,00";
-    var n = parseFloat(val) || 0;
-    return n.toFixed(2).toString().replace(".", ",");
-  };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
 
-  // 2. PROCESAR CADA ARTÍCULO (Ventas + Stock)
-  datos.articulos.forEach(function(prod) {
-    var subtotalProducto = prod.cantidad * prod.precio;
-    
-    // --- LÓGICA DE DESCUENTO DE STOCK ---
+  try {
+    if (!datos || !datos.articulos || !datos.articulos.length) {
+      throw new Error("No se recibieron productos válidos para facturar.");
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var hojaVentas = ss.getSheetByName("Ventas");
+    var hojaSistema = ss.getSheetByName("Sistema");
+    var hojaProductos = ss.getSheetByName("Productos");
+
+    if (!hojaVentas || !hojaSistema || !hojaProductos) {
+      throw new Error("Faltan hojas requeridas (Ventas, Sistema o Productos).");
+    }
+
+    // 1. Leer correlativo actual dentro del candado para evitar facturas duplicadas
+    var numFac = parseInt(hojaSistema.getRange("B1").getValue(), 10);
+    if (isNaN(numFac) || numFac <= 0) {
+      throw new Error("El correlativo de factura en Sistema!B1 no es válido.");
+    }
+
+    var fechaVenta = new Date();
+    var clienteNombre = datos.cliente ? datos.cliente.toString().trim() : "";
+    var clienteCI = (datos.ci !== undefined && datos.ci !== null) ? datos.ci : "";
+
+    // 2. Indexar stock de productos en memoria (soporta mismo producto repetido en varias líneas)
+    var rangoProductos = hojaProductos.getDataRange().getValues();
+    var mapaProductos = {};
     for (var i = 1; i < rangoProductos.length; i++) {
-      if (rangoProductos[i][1] === prod.descripcion) { // Columna B (Índice 1)
-        var stockActual = rangoProductos[i][3]; // Columna D (Índice 3)
-        var nuevoStock = stockActual - prod.cantidad;
-        hojaProductos.getRange(i + 1, 4).setValue(nuevoStock);
-        break;
+      var nombreProd = rangoProductos[i][1] ? rangoProductos[i][1].toString().trim().toUpperCase() : "";
+      if (nombreProd && !mapaProductos[nombreProd]) {
+        mapaProductos[nombreProd] = {
+          fila: i + 1,
+          stock: parseMontoSeguro_(rangoProductos[i][3]),
+          modificado: false
+        };
       }
     }
-    // ------------------------------------
 
-    // REGISTRO EN VENTAS
-    hojaVentas.appendRow([
-      numFac,                   // A: Factura
-      new Date(),               // B: Fecha
-      datos.cliente,            // C: Cliente
-      datos.ci,                 // D: CI/RIF
-      prod.descripcion,         // E: Producto
-      prod.cantidad.toString().replace(".", ","), // F: Cantidad
-      toLatin(prod.precio),     // G: P. Unit
-      toLatin(subtotalProducto),// H: Subtotal
-      datos.estadoFactura,      // I: Estado
-      datos.metodoPago          // J: Método
-    ]);
-  });
+    // 3. Calcular líneas de venta y acumular descuento de stock
+    var totalFacturaUsd = 0;
+    var itemsLimpiados = [];
 
-  // 3. REGISTRAR EN COBRANZA (Si hay deuda)
-  var totalFacturaUsd = parseFloat(datos.montoPagado || 0) + parseFloat(datos.montoCredito || 0);
+    datos.articulos.forEach(function(prod) {
+      var desc = prod.descripcion ? prod.descripcion.toString().trim() : "";
+      var cant = Math.round(parseMontoSeguro_(prod.cantidad) * 10000) / 10000;
+      var precio = Math.round(parseMontoSeguro_(prod.precio) * 100) / 100;
+      if (!desc || cant <= 0) return;
 
-  if (datos.montoCredito > 0.01) {
-    var hojaCobranza = ss.getSheetByName("Cobranza");
-    
-    hojaCobranza.appendRow([
-      "COB-" + numFac,      
-      numFac,               
-      new Date(),           
-      datos.cliente,        
-      datos.ci,             
-      toLatin(totalFacturaUsd),
-      toLatin(datos.montoPagado),  
-      toLatin(datos.montoCredito), 
-      "PENDIENTE",          
-      new Date(),           
-      datos.esMixto ? "Pago Mixto: " + datos.detallePago : "Venta a Crédito"
-    ]);
+      var subtotalProducto = Math.round((cant * precio) * 100) / 100;
+      totalFacturaUsd += subtotalProducto;
+
+      var claveProd = desc.toUpperCase();
+      if (mapaProductos[claveProd]) {
+        mapaProductos[claveProd].stock = Math.round((mapaProductos[claveProd].stock - cant) * 10000) / 10000;
+        mapaProductos[claveProd].modificado = true;
+      }
+
+      itemsLimpiados.push({
+        descripcion: desc,
+        cantidad: cant,
+        precio: precio,
+        subtotal: subtotalProducto
+      });
+    });
+
+    if (itemsLimpiados.length === 0) {
+      throw new Error("La factura no contiene productos con cantidad mayor a cero.");
+    }
+
+    totalFacturaUsd = Math.round(totalFacturaUsd * 100) / 100;
+
+    // 4. Determinar estado, método, montos exactos y desglose mixto (Columna K)
+    var esMixto = Boolean(datos.esMixto);
+    var estadoFactura = "PAGADO";
+    var metodoPago = "Punto de Venta";
+    var montoPagado = totalFacturaUsd;
+    var montoCredito = 0;
+    var desgloseColK = "";
+
+    if (esMixto) {
+      metodoPago = "MIXTO";
+      var abonadoMix = Math.max(0, Math.round(parseMontoSeguro_(datos.montoPagado) * 100) / 100);
+      montoPagado = Math.min(totalFacturaUsd, abonadoMix);
+      montoCredito = Math.max(0, Math.round((totalFacturaUsd - montoPagado) * 100) / 100);
+      estadoFactura = (montoCredito > 0.01) ? "CREDITO" : "PAGADO";
+      desgloseColK = datos.detallePago ? datos.detallePago.toString().trim() : "";
+    } else {
+      metodoPago = datos.metodoPago ? datos.metodoPago.toString().trim() : "Punto de Venta";
+      estadoFactura = (normalizarClave_(datos.estadoFactura) === "CREDITO") ? "CREDITO" : "PAGADO";
+      montoPagado = (estadoFactura === "PAGADO") ? totalFacturaUsd : 0;
+      montoCredito = (estadoFactura === "CREDITO") ? totalFacturaUsd : 0;
+      desgloseColK = "";
+    }
+
+    // 5. Construir e insertar todas las filas de Ventas en un solo bloque (Cols A..K con valores numéricos reales)
+    var filasVentas = itemsLimpiados.map(function(item) {
+      return [
+        numFac,            // A: Factura
+        fechaVenta,        // B: Fecha
+        clienteNombre,     // C: Cliente
+        clienteCI,         // D: CI/RIF
+        item.descripcion,  // E: Producto
+        item.cantidad,     // F: Cantidad (Number)
+        item.precio,       // G: P. Unit $ (Number)
+        item.subtotal,     // H: Subtotal $ (Number)
+        estadoFactura,     // I: Estado (PAGADO / CREDITO)
+        metodoPago,        // J: Método de Pago
+        desgloseColK       // K: Desglose Pago Mixto
+      ];
+    });
+
+    var filaDestinoVentas = hojaVentas.getLastRow() + 1;
+    hojaVentas.getRange(filaDestinoVentas, 1, filasVentas.length, 11).setValues(filasVentas);
+
+    // 6. Aplicar descuento de stock en Productos
+    for (var k in mapaProductos) {
+      if (mapaProductos[k].modificado) {
+        hojaProductos.getRange(mapaProductos[k].fila, 4).setValue(mapaProductos[k].stock);
+      }
+    }
+
+    // 7. Registrar en Cobranza si existe saldo a crédito (con montos numéricos reales)
+    if (montoCredito > 0.01) {
+      var hojaCobranza = ss.getSheetByName("Cobranza");
+      if (!hojaCobranza) {
+        throw new Error("No se encontró la hoja 'Cobranza' para registrar el saldo pendiente.");
+      }
+      var filaCob = [[
+        "COB-" + numFac,
+        numFac,
+        fechaVenta,
+        clienteNombre,
+        clienteCI,
+        totalFacturaUsd,
+        montoPagado,
+        montoCredito,
+        "PENDIENTE",
+        fechaVenta,
+        esMixto ? ("Pago Mixto: " + desgloseColK) : "Venta a Crédito"
+      ]];
+      hojaCobranza.getRange(hojaCobranza.getLastRow() + 1, 1, 1, 11).setValues(filaCob);
+    }
+
+    // 8. Actualizar correlativo en Sistema!B1
+    var siguienteCorrelativo = numFac + 1;
+    hojaSistema.getRange("B1").setValue(siguienteCorrelativo);
+
+    return {
+      mensaje: "Factura #" + numFac + " registrada. Stock actualizado" +
+        (montoCredito > 0.01 ? " y saldo pendiente ($" + montoCredito.toFixed(2) + ") cargado en Cobranza." : "."),
+      siguienteFactura: siguienteCorrelativo
+    };
+  } finally {
+    lock.releaseLock();
   }
-
-  // 4. ACTUALIZAR SISTEMA
-  hojaSistema.getRange("B1").setValue(numFac + 1);
-
-  return "Factura #" + numFac + " registrada. Stock actualizado y deuda procesada.";
 }
 
 function mostrarFormularioProveedor() {
@@ -379,103 +472,291 @@ function guardarCompraProveedor(datos) {
 function mostrarConsultaCliente() {
   var htmlServ = HtmlService.createTemplateFromFile('ConsultaCliente');
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  
-  // Cargar lista de clientes para el buscador
+
+  // Combinar clientes de la hoja Clientes y de Cobranza sin duplicados para el buscador
+  var vistos = {};
+  var listaCli = [];
+
   var hojaCli = ss.getSheetByName("Clientes");
-  var listaCli = hojaCli.getRange(2, 1, hojaCli.getLastRow() - 1, 2).getValues();
+  if (hojaCli && hojaCli.getLastRow() > 1) {
+    var datosCli = hojaCli.getRange(2, 1, hojaCli.getLastRow() - 1, 2).getValues();
+    datosCli.forEach(function(r) {
+      var nom = r[1] ? r[1].toString().trim() : "";
+      var clave = normalizarClave_(nom);
+      if (nom && !vistos[clave]) {
+        vistos[clave] = true;
+        listaCli.push([r[0], nom]);
+      }
+    });
+  }
+
+  var hojaCob = ss.getSheetByName("Cobranza");
+  if (hojaCob && hojaCob.getLastRow() > 1) {
+    var datosCob = hojaCob.getRange(2, 4, hojaCob.getLastRow() - 1, 2).getValues();
+    datosCob.forEach(function(r) {
+      var nom = r[0] ? r[0].toString().trim() : "";
+      var clave = normalizarClave_(nom);
+      if (nom && !vistos[clave]) {
+        vistos[clave] = true;
+        listaCli.push([r[1] || "", nom]);
+      }
+    });
+  }
+
+  listaCli.sort(function(a, b) { return a[1].localeCompare(b[1]); });
   htmlServ.clientes = listaCli;
-  
-  var html = htmlServ.evaluate().setWidth(850).setHeight(600).setTitle('Estado de Cuenta de Cliente');
+
+  var html = htmlServ.evaluate().setWidth(900).setHeight(640).setTitle('Estado de Cuenta de Cliente');
   SpreadsheetApp.getUi().showModalDialog(html, 'Consulta de Historial');
 }
 
 function buscarVentasCliente(filtros) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var hojaVentas = ss.getSheetByName("Ventas");
+  var hojaCob = ss.getSheetByName("Cobranza");
+  if (!hojaVentas) return [];
+
   var datos = hojaVentas.getDataRange().getValues();
   var resultados = [];
-  
-  var tInicio = filtros.fechaInicio ? new Date(filtros.fechaInicio + "T00:00:00").getTime() : null;
-  var tFin = filtros.fechaFin ? new Date(filtros.fechaFin + "T23:59:59").getTime() : null;
 
-  for (var i = 1; i < datos.length; i++) {
+  // Indexar saldos pendientes reales desde Cobranza por (Factura || Cliente)
+  var saldosCobPorPar = {};
+  if (hojaCob && hojaCob.getLastRow() > 1) {
+    var datosCob = hojaCob.getDataRange().getValues();
+    for (var c = 1; c < datosCob.length; c++) {
+      var fCob = normalizarFacturaId_(datosCob[c][1]);
+      if (!fCob) continue;
+      var estCob = normalizarClave_(datosCob[c][8]);
+      if (estCob === "PAGADO" || estCob === "ANULADA") continue;
+      var salCob = Math.max(0, Math.round(parseMontoSeguro_(datosCob[c][7]) * 100) / 100);
+      if (salCob > 0.005) {
+        var kPar = fCob + "||" + normalizarClave_(datosCob[c][3]);
+        saldosCobPorPar[kPar] = Math.round(((saldosCobPorPar[kPar] || 0) + salCob) * 100) / 100;
+      }
+    }
+  }
+
+  var tInicio = null;
+  var tFin = null;
+  if (filtros.fechaInicio) {
+    var pIni = filtros.fechaInicio.split("-");
+    tInicio = new Date(Number(pIni[0]), Number(pIni[1]) - 1, Number(pIni[2]), 0, 0, 0, 0).getTime();
+  }
+  if (filtros.fechaFin) {
+    var pFin = filtros.fechaFin.split("-");
+    tFin = new Date(Number(pFin[0]), Number(pFin[1]) - 1, Number(pFin[2]), 23, 59, 59, 999).getTime();
+  }
+
+  var fClienteNorm = normalizarClave_(filtros.cliente);
+  var fFacNorm = normalizarFacturaId_(filtros.numFactura);
+
+  // Empieza desde i = 0 porque Ventas no tiene fila de encabezado
+  for (var i = 0; i < datos.length; i++) {
     var fila = datos[i];
-    var fechaVenta = new Date(fila[1]).getTime();
+    var facRaw = fila[0];
+    var facNorm = normalizarFacturaId_(facRaw);
+    if (facNorm.toUpperCase() === "FACTURA" || facNorm.toUpperCase() === "# FACTURA") continue;
+    if (!fila[1] && !fila[2] && !facNorm) continue;
 
-    var cumpleNombre = (fila[2] == filtros.cliente);
-    var cumpleFactura = filtros.numFactura ? (fila[0] == filtros.numFactura) : true;
-    var cumpleFecha = (tInicio && tFin) ? (fechaVenta >= tInicio && fechaVenta <= tFin) : true;
+    var fObj = (fila[1] instanceof Date) ? fila[1] : new Date(fila[1]);
+    var fechaValida = !isNaN(fObj.getTime());
+    var fechaVenta = fechaValida ? fObj.getTime() : 0;
 
-    if (cumpleNombre && cumpleFactura && cumpleFecha) {
+    var cliOriginal = fila[2] ? fila[2].toString().trim() : "";
+    var cliNorm = normalizarClave_(cliOriginal);
+
+    var cumpleNombre = fClienteNorm ? (cliNorm === fClienteNorm || cliNorm.indexOf(fClienteNorm) !== -1) : true;
+    var cumpleFactura = fFacNorm ? (facNorm === fFacNorm) : true;
+    var cumpleInicio = tInicio !== null ? (fechaValida && fechaVenta >= tInicio) : true;
+    var cumpleFin = tFin !== null ? (fechaValida && fechaVenta <= tFin) : true;
+
+    if (cumpleNombre && cumpleFactura && cumpleInicio && cumpleFin) {
+      var parKey = facNorm + "||" + cliNorm;
+      var estatusUpper = fila[8] ? fila[8].toString().trim().toUpperCase() : "";
+      var totalLinea = Math.round(parseMontoSeguro_(fila[7]) * 100) / 100;
+
       resultados.push({
-        factura: fila[0],
-        fecha: Utilities.formatDate(new Date(fila[1]), "GMT-4", "dd/MM/yyyy"),
-        producto: fila[4],
-        cantidad: fila[5],
-        total: fila[7],
-        estatus: fila[8]
+        factura: facNorm || (facRaw !== null && facRaw !== undefined ? facRaw.toString() : ""),
+        fecha: fechaValida ? Utilities.formatDate(fObj, "GMT-4", "dd/MM/yyyy") : "",
+        cliente: cliOriginal,
+        producto: fila[4] ? fila[4].toString() : "",
+        cantidad: parseMontoSeguro_(fila[5]) || fila[5],
+        total: totalLinea,
+        estatus: estatusUpper,
+        saldoFactura: Object.prototype.hasOwnProperty.call(saldosCobPorPar, parKey) ? saldosCobPorPar[parKey] : null
       });
     }
   }
   return resultados;
 }
 
-function registrarPagoFactura(numFactura, nombreCliente) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var hojaVentas = ss.getSheetByName("Ventas");
-  var datos = hojaVentas.getDataRange().getValues();
-  var filasCambiadas = 0;
+function registrarPagoFactura(numFactura, nombreCliente, metodoPago) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
 
-  // Recorremos la hoja buscando coincidencias (Col A: Factura, Col C: Cliente)
-  for (var i = 1; i < datos.length; i++) {
-    if (datos[i][0] == numFactura && datos[i][2] == nombreCliente) {
-      // La columna I es el índice 8 (Estado)
-      hojaVentas.getRange(i + 1, 9).setValue("PAGADO");
-      filasCambiadas++;
+  try {
+    var facId = normalizarFacturaId_(numFactura);
+    if (!facId) {
+      throw new Error("Número de factura no válido.");
     }
-  }
 
-  if (filasCambiadas > 0) {
-    return "Éxito: La factura #" + numFactura + " ha sido marcada como PAGADA.";
-  } else {
-    return "Error: No se encontró la factura o ya estaba pagada.";
+    var cliInput = nombreCliente ? nombreCliente.toString().trim() : "";
+    var cliNorm = normalizarClave_(cliInput);
+    var metodoSeleccionado = metodoPago ? metodoPago.toString().trim() : "Punto de Venta";
+    var metClave = normalizarClave_(metodoSeleccionado);
+
+    // Mapeo compatible con Cobranza / Reporte de Caja (Col K de Cobranza usa Efectivo Dólares, Efectivo Bolívares o Banco)
+    var metodoCobranza = "Banco";
+    if (metClave.indexOf("DOLARES") !== -1) {
+      metodoCobranza = "Efectivo Dólares";
+    } else if (metClave.indexOf("BOLIVARES") !== -1) {
+      metodoCobranza = "Efectivo Bolívares";
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var hojaVentas = ss.getSheetByName("Ventas");
+    var hojaCobranza = ss.getSheetByName("Cobranza");
+    var fechaPago = new Date();
+
+    var actualizoCobranza = false;
+    var clienteResuelto = cliInput;
+
+    // 1. Actualizar Cobranza (si existe registro para esa factura y cliente)
+    if (hojaCobranza && hojaCobranza.getLastRow() > 1) {
+      var datosCob = hojaCobranza.getDataRange().getValues();
+      var coincidencias = [];
+      for (var c = 1; c < datosCob.length; c++) {
+        if (normalizarFacturaId_(datosCob[c][1]) !== facId) continue;
+        var cFilaNorm = normalizarClave_(datosCob[c][3]);
+        if (!cliNorm || cFilaNorm === cliNorm) {
+          coincidencias.push(c);
+        }
+      }
+
+      var yaLiquidoPrincipal = false;
+      coincidencias.forEach(function(idx) {
+        var est = normalizarClave_(datosCob[idx][8]);
+        if (est === "ANULADA") return;
+        if (!clienteResuelto && datosCob[idx][3]) {
+          clienteResuelto = datosCob[idx][3].toString().trim();
+        }
+        var totalVenta = Math.round(parseMontoSeguro_(datosCob[idx][5]) * 100) / 100;
+        var abonoAnt = Math.round(parseMontoSeguro_(datosCob[idx][6]) * 100) / 100;
+        var saldoAnt = Math.round(parseMontoSeguro_(datosCob[idx][7]) * 100) / 100;
+
+        if (!yaLiquidoPrincipal) {
+          yaLiquidoPrincipal = true;
+          if (est !== "PAGADO" || saldoAnt > 0.005) {
+            var abonadoFinal = totalVenta > 0 ? totalVenta : Math.max(abonoAnt, saldoAnt);
+            hojaCobranza.getRange(idx + 1, 7, 1, 5).setValues([[
+              abonadoFinal,
+              0,
+              "PAGADO",
+              fechaPago,
+              metodoCobranza
+            ]]);
+            actualizoCobranza = true;
+          }
+        } else if (saldoAnt > 0.005 && abonoAnt <= 0.01) {
+          // Si había una fila gemela duplicada sin abonos, anularla para no dejar deuda fantasma
+          hojaCobranza.getRange(idx + 1, 7, 1, 5).setValues([[
+            0,
+            0,
+            "ANULADA",
+            fechaPago,
+            "Duplicado anulado automáticamente al pagar factura #" + facId
+          ]]);
+          actualizoCobranza = true;
+        }
+      });
+    }
+
+    // 2. Actualizar todas las líneas de la factura en Ventas en una sola operación en bloque
+    var datosVentas = hojaVentas.getDataRange().getValues();
+    var rangoIJ = hojaVentas.getRange(1, 9, datosVentas.length, 2);
+    var valoresIJ = rangoIJ.getValues();
+    var filasVentasCambiadas = 0;
+
+    for (var i = 0; i < datosVentas.length; i++) {
+      if (normalizarFacturaId_(datosVentas[i][0]) !== facId) continue;
+      var cliVentaNorm = normalizarClave_(datosVentas[i][2]);
+      if (cliNorm && cliVentaNorm !== cliNorm) continue;
+
+      var estVenta = normalizarClave_(valoresIJ[i][0]);
+      if (estVenta === "ANULADA") continue;
+
+      if (valoresIJ[i][0] !== "PAGADO" || valoresIJ[i][1] !== metodoSeleccionado) {
+        valoresIJ[i][0] = "PAGADO";
+        valoresIJ[i][1] = metodoSeleccionado;
+        filasVentasCambiadas++;
+      }
+    }
+
+    if (filasVentasCambiadas > 0) {
+      rangoIJ.setValues(valoresIJ);
+    }
+
+    if (filasVentasCambiadas > 0 || actualizoCobranza) {
+      return "✅ La factura #" + facId + " fue marcada como PAGADA (" + metodoSeleccionado + ") en Ventas y Cobranza.";
+    } else {
+      return "Aviso: La factura #" + facId + " no se encontró pendiente o ya estaba marcada como PAGADA.";
+    }
+  } finally {
+    lock.releaseLock();
   }
 }
 
 function obtenerReporteCuentasPorCobrar() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var hojaVentas = ss.getSheetByName("Ventas");
-  var datos = hojaVentas.getDataRange().getValues();
-  
-  var reporte = {}; // Objeto para agrupar { "Nombre Cliente": { ci: "...", deuda: 0 } }
+  var hojaCobranza = ss.getSheetByName("Cobranza");
+  if (!hojaCobranza || hojaCobranza.getLastRow() < 2) return [];
 
-  // Empezamos desde i=1 para saltar encabezados
-  for (var i = 1; i < datos.length; i++) {
-    var cliente = datos[i][2];
-    var ci = datos[i][3];
-    var total = Number(datos[i][7]) || 0;
-    var estatus = datos[i][8];
-
-    if (estatus === "CREDITO") {
-      if (!reporte[cliente]) {
-        reporte[cliente] = { ci: ci, deuda: 0 };
+  // Mapa auxiliar de CI/RIF desde la hoja Clientes para completar CIs vacíos en registros antiguos de Cobranza
+  var ciPorCliente = {};
+  var hojaCli = ss.getSheetByName("Clientes");
+  if (hojaCli && hojaCli.getLastRow() > 1) {
+    var datosCli = hojaCli.getRange(2, 1, hojaCli.getLastRow() - 1, 2).getValues();
+    for (var c = 0; c < datosCli.length; c++) {
+      var nomCli = normalizarClave_(datosCli[c][1]);
+      if (nomCli && datosCli[c][0] !== "" && datosCli[c][0] !== null) {
+        ciPorCliente[nomCli] = datosCli[c][0];
       }
-      reporte[cliente].deuda += total;
     }
   }
 
-  // Convertimos el objeto a un arreglo para que el HTML lo entienda fácil
-  var listaFinal = [];
-  for (var nombre in reporte) {
-    listaFinal.push({
-      nombre: nombre,
-      ci: reporte[nombre].ci,
-      deuda: reporte[nombre].deuda
-    });
+  var datos = hojaCobranza.getDataRange().getValues();
+  var reporte = {};
+
+  for (var i = 1; i < datos.length; i++) {
+    var estatus = normalizarClave_(datos[i][8]);
+    if (estatus === "PAGADO" || estatus === "ANULADA") continue;
+
+    var saldo = Math.round(parseMontoSeguro_(datos[i][7]) * 100) / 100;
+    if (saldo <= 0.005) continue;
+
+    var clienteOriginal = datos[i][3] ? datos[i][3].toString().trim() : "SIN NOMBRE";
+    var clave = normalizarClave_(clienteOriginal);
+    var ci = (datos[i][4] !== "" && datos[i][4] !== null && datos[i][4] !== undefined)
+      ? datos[i][4]
+      : (ciPorCliente[clave] !== undefined ? ciPorCliente[clave] : "");
+
+    if (!reporte[clave]) {
+      reporte[clave] = {
+        nombre: clienteOriginal,
+        ci: ci,
+        deuda: 0,
+        facturas: 0
+      };
+    } else if (!reporte[clave].ci && ci !== "") {
+      reporte[clave].ci = ci;
+    }
+
+    reporte[clave].deuda = Math.round((reporte[clave].deuda + saldo) * 100) / 100;
+    reporte[clave].facturas++;
   }
 
-  // Ordenar de mayor a menor deuda
-  return listaFinal.sort((a, b) => b.deuda - a.deuda);
+  var listaFinal = Object.keys(reporte).map(function(k) { return reporte[k]; });
+  return listaFinal.sort(function(a, b) { return b.deuda - a.deuda; });
 }
 
 function mostrarResumenVentas() {
@@ -761,44 +1042,53 @@ function obtenerListaProveedores() {
   return lista.sort(function(a, b) { return a.localeCompare(b); });
 }
 
-function mostrarInterfaz() {
-  var html = HtmlService.createHtmlOutputFromFile('Interfaz')
-      .setWidth(600)
-      .setHeight(500)
-      .setTitle('Gestión de Pagos y Abonos');
-  SpreadsheetApp.getUi().showModalDialog(html, 'Panel de Control de Cobranza');
-}
-
 function buscarRegistro(filtros) {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Cobranza");
+  if (!sheet || sheet.getLastRow() < 2) return null;
+
   var data = sheet.getDataRange().getValues();
   var resultados = [];
-  
-  // Normalizar los criterios de búsqueda
-  var fNombre = filtros.nombre.toLowerCase();
-  var fFactura = filtros.factura.toLowerCase();
-  var fEstatus = filtros.estatus.toLowerCase();
-  var fFecha = filtros.fecha; // El formato de fecha puede variar
+
+  var fNombre = normalizarClave_(filtros.nombre);
+  var fFactura = normalizarFacturaId_(filtros.factura).toLowerCase();
+  var fEstatus = normalizarClave_(filtros.estatus);
+  var fFecha = filtros.fecha || "";
 
   for (var i = 1; i < data.length; i++) {
-    var facturaRow = data[i][1].toString().toLowerCase();
-    var fechaRow = Utilities.formatDate(new Date(data[i][2]), "GMT", "yyyy-MM-dd"); // Formato estándar input date
-    var clienteRow = data[i][3].toString().toLowerCase();
-    var estatusRow = data[i][8].toString().toLowerCase();
+    var facNorm = normalizarFacturaId_(data[i][1]);
+    if (!facNorm && !data[i][3]) continue;
 
-    // Lógica de coincidencia: si el filtro tiene algo, debe coincidir. Si está vacío, pasa (true).
-    var matchNombre = fNombre === "" || clienteRow.includes(fNombre);
-    var matchFactura = fFactura === "" || facturaRow.includes(fFactura);
+    var facturaRow = facNorm.toLowerCase();
+    var fechaRow = "";
+    if (data[i][2]) {
+      var dObj = (data[i][2] instanceof Date) ? data[i][2] : new Date(data[i][2]);
+      if (!isNaN(dObj.getTime())) {
+        fechaRow = Utilities.formatDate(dObj, "GMT-4", "yyyy-MM-dd");
+      }
+    }
+    var clienteOriginal = data[i][3] ? data[i][3].toString().trim() : "";
+    var clienteRow = normalizarClave_(clienteOriginal);
+    var estatusOriginal = data[i][8] ? data[i][8].toString().trim().toUpperCase() : "PENDIENTE";
+    var estatusRow = normalizarClave_(estatusOriginal);
+
+    var totalNum = Math.round(parseMontoSeguro_(data[i][5]) * 100) / 100;
+    var abonadoNum = Math.round(parseMontoSeguro_(data[i][6]) * 100) / 100;
+    var saldoNum = Math.max(0, Math.round(parseMontoSeguro_(data[i][7]) * 100) / 100);
+
+    var matchNombre = fNombre === "" || clienteRow.indexOf(fNombre) !== -1;
+    var matchFactura = fFactura === "" || facturaRow.indexOf(fFactura) !== -1;
     var matchEstatus = fEstatus === "" || estatusRow === fEstatus;
     var matchFecha = fFecha === "" || fechaRow === fFecha;
 
     if (matchNombre && matchFactura && matchEstatus && matchFecha) {
       resultados.push({
         fila: i + 1,
-        factura: data[i][1],
-        cliente: data[i][3],
-        saldo: data[i][7],
-        estatus: data[i][8]
+        factura: facNorm || data[i][1],
+        cliente: clienteOriginal,
+        total: totalNum,
+        abonado: abonadoNum,
+        saldo: saldoNum,
+        estatus: estatusOriginal
       });
     }
   }
@@ -807,21 +1097,22 @@ function buscarRegistro(filtros) {
 
 function obtenerClientesUnicos() {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Cobranza");
+  if (!sheet || sheet.getLastRow() < 2) return [];
   var data = sheet.getDataRange().getValues();
   var clientes = [];
-  
+
   for (var i = 1; i < data.length; i++) {
-    if (data[i][3]) { // Columna D (Índice 3)
-      clientes.push(data[i][3]);
+    if (data[i][3]) {
+      var nom = data[i][3].toString().trim();
+      if (nom) clientes.push(nom);
     }
   }
-  // Eliminar duplicados y ordenar alfabéticamente
-  return [...new Set(clientes)].sort();
+  return [...new Set(clientes)].sort(function(a, b) { return a.localeCompare(b); });
 }
 
 function mostrarInterfaz() {
   var html = HtmlService.createTemplateFromFile('Interfaz');
-  html.listaClientes = obtenerClientesUnicos(); // Pasamos la lista a la plantilla
+  html.listaClientes = obtenerClientesUnicos();
   
   var output = html.evaluate()
       .setWidth(700)
@@ -830,44 +1121,182 @@ function mostrarInterfaz() {
   SpreadsheetApp.getUi().showModalDialog(output, 'Panel de Control de Cobranza');
 }
 
-function registrarPago(datos) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheetCobranza = ss.getSheetByName("Cobranza");
-  var sheetVentas = ss.getSheetByName("Ventas");
-  var fila = parseInt(datos.fila);
-  
-  var numFactura = sheetCobranza.getRange(fila, 2).getValue(); // Col B: # Factura
-  var totalVenta = parseFloat(sheetCobranza.getRange(fila, 6).getValue()) || 0;
-  var abonoAnterior = parseFloat(sheetCobranza.getRange(fila, 7).getValue()) || 0;
-  var nuevoAbonoIngresado = parseFloat(datos.monto) || 0;
-  
-  var totalAbonadoActualizado = abonoAnterior + nuevoAbonoIngresado;
-  var nuevoSaldo = Math.round((totalVenta - totalAbonadoActualizado) * 100) / 100;
-  
-  var nuevoEstatus = (nuevoSaldo <= 0) ? "PAGADO" : "PENDIENTE";
-  if (nuevoSaldo < 0) nuevoSaldo = 0;
+/**
+ * Sincroniza en una sola escritura en bloque (Cols I:J) las facturas pagadas hacia la hoja Ventas.
+ */
+function sincronizarPagosEnVentasBatch_(sheetVentas, listaFacturasPagadas) {
+  if (!sheetVentas || !listaFacturasPagadas || listaFacturasPagadas.length === 0) return;
 
-  // 1. Actualizar Hoja Cobranza
-  sheetCobranza.getRange(fila, 7).setValue(totalAbonadoActualizado);
-  sheetCobranza.getRange(fila, 8).setValue(nuevoSaldo);
-  sheetCobranza.getRange(fila, 9).setValue(nuevoEstatus);
-  sheetCobranza.getRange(fila, 10).setValue(new Date());
-  sheetCobranza.getRange(fila, 11).setValue(datos.obs);
+  var datosVentas = sheetVentas.getDataRange().getValues();
+  if (datosVentas.length === 0) return;
 
-  // 2. Sincronizar con Hoja Ventas (Si ya se pagó completo)
-  if (nuevoEstatus === "PAGADO") {
-    var datosVentas = sheetVentas.getDataRange().getValues();
-    for (var i = 0; i < datosVentas.length; i++) {
-      if (datosVentas[i][0] == numFactura) {
-        sheetVentas.getRange(i + 1, 9).setValue("PAGADO"); // Col I: Estado
-        if (datos.obs) {
-          sheetVentas.getRange(i + 1, 10).setValue(datos.obs); // Col J: Método real de cobro
-        }
+  // Contar cuántos clientes distintos existen por # de factura en Ventas (protege correlativos antiguos repetidos como #19)
+  var clientesPorFac = {};
+  for (var k = 0; k < datosVentas.length; k++) {
+    var fId = normalizarFacturaId_(datosVentas[k][0]);
+    if (!fId) continue;
+    var cNorm = normalizarClave_(datosVentas[k][2]);
+    if (!clientesPorFac[fId]) clientesPorFac[fId] = {};
+    clientesPorFac[fId][cNorm] = true;
+  }
+
+  var mapaPorPar = {};
+  var mapaPorFacUnica = {};
+  listaFacturasPagadas.forEach(function(item) {
+    var f = normalizarFacturaId_(item.fac);
+    var c = normalizarClave_(item.cli);
+    if (!f) return;
+    mapaPorPar[f + "||" + c] = item.metodo || "";
+    if (!mapaPorFacUnica[f]) {
+      mapaPorFacUnica[f] = { cli: c, metodo: item.metodo || "", multiple: false };
+    } else if (mapaPorFacUnica[f].cli !== c) {
+      mapaPorFacUnica[f].multiple = true;
+    }
+  });
+
+  var rangoIJ = sheetVentas.getRange(1, 9, datosVentas.length, 2);
+  var valoresIJ = rangoIJ.getValues();
+  var huboCambios = false;
+
+  for (var i = 0; i < datosVentas.length; i++) {
+    var facFila = normalizarFacturaId_(datosVentas[i][0]);
+    if (!facFila) continue;
+    var estadoFila = normalizarClave_(valoresIJ[i][0]);
+    if (estadoFila === "ANULADA") continue;
+
+    var cliFila = normalizarClave_(datosVentas[i][2]);
+    var par = facFila + "||" + cliFila;
+    var metodoNuevo = null;
+
+    if (Object.prototype.hasOwnProperty.call(mapaPorPar, par)) {
+      metodoNuevo = mapaPorPar[par];
+    } else if (
+      mapaPorFacUnica[facFila] &&
+      !mapaPorFacUnica[facFila].multiple &&
+      Object.keys(clientesPorFac[facFila] || {}).length === 1
+    ) {
+      metodoNuevo = mapaPorFacUnica[facFila].metodo;
+    }
+
+    if (metodoNuevo !== null) {
+      if (valoresIJ[i][0] !== "PAGADO") {
+        valoresIJ[i][0] = "PAGADO";
+        huboCambios = true;
+      }
+      if (metodoNuevo && valoresIJ[i][1] !== metodoNuevo) {
+        valoresIJ[i][1] = metodoNuevo;
+        huboCambios = true;
       }
     }
   }
-  
-  return "¡Pago registrado! Saldo restante: $" + nuevoSaldo.toFixed(2);
+
+  if (huboCambios) {
+    rangoIJ.setValues(valoresIJ);
+  }
+}
+
+function registrarPago(datos) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheetCobranza = ss.getSheetByName("Cobranza");
+    var sheetVentas = ss.getSheetByName("Ventas");
+    var fila = parseInt(datos.fila, 10);
+
+    if (!sheetCobranza || isNaN(fila) || fila < 2 || fila > sheetCobranza.getLastRow()) {
+      throw new Error("La fila seleccionada en Cobranza no es válida.");
+    }
+
+    var filaValores = sheetCobranza.getRange(fila, 1, 1, 11).getValues()[0];
+    var numFactura = filaValores[1];
+    var facId = normalizarFacturaId_(numFactura);
+    var clienteFila = filaValores[3] ? filaValores[3].toString().trim() : "";
+
+    if (datos.facturaNum && normalizarFacturaId_(datos.facturaNum) !== facId) {
+      throw new Error("Los registros cambiaron. Por favor vuelva a filtrar antes de abonar.");
+    }
+
+    var estatusActual = normalizarClave_(filaValores[8]);
+    if (estatusActual === "PAGADO" || estatusActual === "ANULADA") {
+      throw new Error("La factura #" + facId + " ya figura como " + estatusActual + " y no admite nuevos abonos.");
+    }
+
+    var totalVenta = Math.round(parseMontoSeguro_(filaValores[5]) * 100) / 100;
+    var abonoAnterior = Math.round(parseMontoSeguro_(filaValores[6]) * 100) / 100;
+    var saldoCol = Math.round(parseMontoSeguro_(filaValores[7]) * 100) / 100;
+    var saldoActual = Math.max(0, saldoCol > 0 ? saldoCol : Math.round((totalVenta - abonoAnterior) * 100) / 100);
+
+    if (saldoActual <= 0.005) {
+      throw new Error("La factura #" + facId + " ya no tiene saldo pendiente.");
+    }
+
+    var nuevoAbonoIngresado = Math.round(parseMontoSeguro_(datos.monto) * 100) / 100;
+    if (nuevoAbonoIngresado <= 0) {
+      throw new Error("El monto a abonar debe ser mayor a $0.00.");
+    }
+    if (nuevoAbonoIngresado > saldoActual + 0.01) {
+      throw new Error("El abono ($" + nuevoAbonoIngresado.toFixed(2) + ") no puede superar el saldo pendiente ($" + saldoActual.toFixed(2) + ").");
+    }
+
+    var abonoAplicado = Math.min(nuevoAbonoIngresado, saldoActual);
+    var totalAbonadoActualizado = Math.round((abonoAnterior + abonoAplicado) * 100) / 100;
+    if (totalVenta > 0 && totalAbonadoActualizado > totalVenta) {
+      totalAbonadoActualizado = totalVenta;
+    }
+
+    var nuevoSaldo = Math.max(0, Math.round((saldoActual - abonoAplicado) * 100) / 100);
+    var nuevoEstatus = (nuevoSaldo <= 0.009) ? "PAGADO" : "PENDIENTE";
+    if (nuevoEstatus === "PAGADO") nuevoSaldo = 0;
+
+    var fechaPago = new Date();
+    var metodoObs = datos.obs ? datos.obs.toString().trim() : "";
+
+    // 1. Actualizar fila en Cobranza en una sola llamada
+    sheetCobranza.getRange(fila, 7, 1, 5).setValues([[
+      totalAbonadoActualizado,
+      nuevoSaldo,
+      nuevoEstatus,
+      fechaPago,
+      metodoObs
+    ]]);
+
+    // 2. Si se pagó completo, limpiar posibles filas gemelas duplicadas sin abonos y sincronizar Ventas en bloque
+    if (nuevoEstatus === "PAGADO") {
+      var todosCob = sheetCobranza.getDataRange().getValues();
+      var cliNorm = normalizarClave_(clienteFila);
+      for (var c = 1; c < todosCob.length; c++) {
+        if ((c + 1) === fila) continue;
+        if (
+          normalizarFacturaId_(todosCob[c][1]) === facId &&
+          normalizarClave_(todosCob[c][3]) === cliNorm &&
+          Math.abs(parseMontoSeguro_(todosCob[c][5]) - totalVenta) < 0.05 &&
+          parseMontoSeguro_(todosCob[c][6]) <= 0.01 &&
+          parseMontoSeguro_(todosCob[c][7]) > 0.01 &&
+          normalizarClave_(todosCob[c][8]) !== "ANULADA"
+        ) {
+          sheetCobranza.getRange(c + 1, 7, 1, 5).setValues([[
+            0,
+            0,
+            "ANULADA",
+            fechaPago,
+            "Duplicado anulado automáticamente al pagar factura #" + facId
+          ]]);
+        }
+      }
+
+      sincronizarPagosEnVentasBatch_(sheetVentas, [{
+        fac: facId,
+        cli: clienteFila,
+        metodo: metodoObs
+      }]);
+    }
+
+    return "¡Pago registrado! Saldo restante: $" + nuevoSaldo.toFixed(2);
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function obtenerNuevoCorrelativo() {
@@ -877,46 +1306,97 @@ function obtenerNuevoCorrelativo() {
 }
 
 function procesarMultiplesPagos(listaPagos) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheetCobranza = ss.getSheetByName("Cobranza");
-  var sheetVentas = ss.getSheetByName("Ventas");
-  var fecha = new Date();
-  
-  listaPagos.forEach(function(pago) {
-    var fila = parseInt(pago.fila);
-    var montoAbono = parseFloat(pago.monto);
-    
-    // Obtener valores actuales de la fila en Cobranza
-    var totalVenta = parseFloat(sheetCobranza.getRange(fila, 6).getValue());
-    var abonoAnterior = parseFloat(sheetCobranza.getRange(fila, 7).getValue()) || 0;
-    
-    var nuevoTotalAbonado = abonoAnterior + montoAbono;
-    var nuevoSaldo = Math.max(0, totalVenta - nuevoTotalAbonado);
-    var nuevoEstatus = (nuevoSaldo <= 0.01) ? "PAGADO" : "PENDIENTE";
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
 
-    // 1. Actualizar Cobranza
-    sheetCobranza.getRange(fila, 7).setValue(nuevoTotalAbonado); // Abonado
-    sheetCobranza.getRange(fila, 8).setValue(nuevoSaldo);        // Saldo
-    sheetCobranza.getRange(fila, 9).setValue(nuevoEstatus);      // Estatus
-    sheetCobranza.getRange(fila, 10).setValue(fecha);            // Fecha Pago
-    sheetCobranza.getRange(fila, 11).setValue(pago.obs || "Pago en cascada");
-
-    // 2. Sincronizar con Ventas si se completó el pago (todas las filas de la factura)
-    if (nuevoEstatus === "PAGADO") {
-      var facturaNum = sheetCobranza.getRange(fila, 2).getValue();
-      var datosVentas = sheetVentas.getDataRange().getValues();
-      for (var j = 0; j < datosVentas.length; j++) {
-        if (datosVentas[j][0] == facturaNum) {
-          sheetVentas.getRange(j + 1, 9).setValue("PAGADO");
-          if (pago.obs) {
-            sheetVentas.getRange(j + 1, 10).setValue(pago.obs);
-          }
-        }
-      }
+  try {
+    if (!listaPagos || !listaPagos.length) {
+      throw new Error("No hay facturas válidas para procesar.");
     }
-  });
 
-  return listaPagos.length + " facturas procesadas correctamente.";
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheetCobranza = ss.getSheetByName("Cobranza");
+    var sheetVentas = ss.getSheetByName("Ventas");
+    var datosCob = sheetCobranza.getDataRange().getValues();
+    var fecha = new Date();
+
+    var facturasPagadasParaVentas = [];
+    var paresPagadosEnEsteLote = {};
+    var procesadas = 0;
+
+    listaPagos.forEach(function(pago) {
+      var fila = parseInt(pago.fila, 10);
+      var montoSolicitado = Math.round(parseMontoSeguro_(pago.monto) * 100) / 100;
+      if (isNaN(fila) || fila < 2 || fila > datosCob.length || montoSolicitado <= 0) return;
+
+      var rowData = datosCob[fila - 1];
+      var facId = normalizarFacturaId_(rowData[1]);
+      var cliOriginal = rowData[3] ? rowData[3].toString().trim() : "";
+      var cliNorm = normalizarClave_(cliOriginal);
+      var estActual = normalizarClave_(rowData[8]);
+
+      if (estActual === "PAGADO" || estActual === "ANULADA") return;
+
+      var totalVenta = Math.round(parseMontoSeguro_(rowData[5]) * 100) / 100;
+      var abonoAnterior = Math.round(parseMontoSeguro_(rowData[6]) * 100) / 100;
+      var saldoCol = Math.round(parseMontoSeguro_(rowData[7]) * 100) / 100;
+      var saldoActual = Math.max(0, saldoCol > 0 ? saldoCol : Math.round((totalVenta - abonoAnterior) * 100) / 100);
+
+      if (saldoActual <= 0.005) return;
+
+      // Si ya se pagó una fila idéntica (duplicado por doble clic antiguo) en este mismo lote, anular el duplicado sin cobrar doble
+      var claveGemela = facId + "||" + cliNorm + "||" + totalVenta.toFixed(2);
+      if (paresPagadosEnEsteLote[claveGemela] && abonoAnterior <= 0.01) {
+        sheetCobranza.getRange(fila, 7, 1, 5).setValues([[
+          0,
+          0,
+          "ANULADA",
+          fecha,
+          "Duplicado anulado automáticamente en pago en cascada"
+        ]]);
+        return;
+      }
+
+      var abonoAplicado = Math.min(montoSolicitado, saldoActual);
+      var nuevoTotalAbonado = Math.round((abonoAnterior + abonoAplicado) * 100) / 100;
+      if (totalVenta > 0 && nuevoTotalAbonado > totalVenta) {
+        nuevoTotalAbonado = totalVenta;
+      }
+
+      var nuevoSaldo = Math.max(0, Math.round((saldoActual - abonoAplicado) * 100) / 100);
+      var nuevoEstatus = (nuevoSaldo <= 0.009) ? "PAGADO" : "PENDIENTE";
+      if (nuevoEstatus === "PAGADO") nuevoSaldo = 0;
+
+      var metodoObs = pago.obs ? pago.obs.toString().trim() : "Pago en cascada";
+
+      sheetCobranza.getRange(fila, 7, 1, 5).setValues([[
+        nuevoTotalAbonado,
+        nuevoSaldo,
+        nuevoEstatus,
+        fecha,
+        metodoObs
+      ]]);
+
+      procesadas++;
+
+      if (nuevoEstatus === "PAGADO") {
+        paresPagadosEnEsteLote[claveGemela] = true;
+        facturasPagadasParaVentas.push({
+          fac: facId,
+          cli: cliOriginal,
+          metodo: metodoObs
+        });
+      }
+    });
+
+    if (facturasPagadasParaVentas.length > 0) {
+      sincronizarPagosEnVentasBatch_(sheetVentas, facturasPagadasParaVentas);
+    }
+
+    return procesadas + " factura(s) procesada(s) correctamente.";
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function actualizarReporteCaja() {
@@ -1039,36 +1519,28 @@ function extraerMonto(texto, prefijo, sufijo) {
 function obtenerResumenDeudores() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const hoja = ss.getSheetByName("Cobranza");
+  if (!hoja || hoja.getLastRow() < 2) return [];
   const datos = hoja.getDataRange().getValues();
   
   let resumen = {};
 
   // Empezamos en i=1 para saltar el encabezado
   for (let i = 1; i < datos.length; i++) {
-    let cliente = datos[i][3]; // Columna D: CLIENTE
-    let saldoRaw = datos[i][7]; // Columna H: SALDO PENDIENTE ($)
-    
-    // Limpieza de saldo (por si hay puntos o comas)
-    let saldo = parseFloat(saldoRaw.toString().replace(',', '.')) || 0;
+    let estatus = normalizarClave_(datos[i][8]);
+    if (estatus === "PAGADO" || estatus === "ANULADA") continue;
 
-    if (saldo > 0) {
-      if (!resumen[cliente]) {
-        resumen[cliente] = 0;
+    let saldo = Math.round(parseMontoSeguro_(datos[i][7]) * 100) / 100;
+    if (saldo > 0.005) {
+      let clienteOriginal = datos[i][3] ? datos[i][3].toString().trim() : "SIN NOMBRE";
+      let clave = normalizarClave_(clienteOriginal);
+      if (!resumen[clave]) {
+        resumen[clave] = { nombre: clienteOriginal, totalDeuda: 0 };
       }
-      resumen[cliente] += saldo;
+      resumen[clave].totalDeuda = Math.round((resumen[clave].totalDeuda + saldo) * 100) / 100;
     }
   }
 
-  // Convertir el objeto a un array para poder ordenarlo
-  let listaOrdenada = [];
-  for (let cliente in resumen) {
-    listaOrdenada.push({
-      nombre: cliente,
-      totalDeuda: resumen[cliente]
-    });
-  }
-
-  // Ordenar alfabéticamente
+  let listaOrdenada = Object.keys(resumen).map(function(k) { return resumen[k]; });
   listaOrdenada.sort((a, b) => a.nombre.localeCompare(b.nombre));
 
   return listaOrdenada;
@@ -1396,9 +1868,386 @@ function registrarGastoBackend(datos) {
     };
 
   } catch (error) {
-    return {
-      exito: false,
-      mensaje: "Ocurrió un error inesperado: " + error.toString()
+  return {
+    exito: false,
+    mensaje: "Ocurrió un error inesperado: " + error.toString()
+  };
+  }
+}
+
+// ============================================================================
+// UTILIDADES COMPARTIDAS DE NORMALIZACIÓN Y RECONCILIACIÓN (FASE 1)
+// ============================================================================
+
+/**
+ * Convierte montos numéricos o textos con formato latino ("12,50", "$12.50") a Number seguro.
+ */
+function parseMontoSeguro_(val) {
+  if (typeof val === "number") return isNaN(val) ? 0 : val;
+  if (val === null || val === undefined || val === "") return 0;
+  var limpio = val.toString().replace(/\$/g, "").replace(/\s/g, "");
+  // Si tiene punto de miles y coma decimal (ej. "1.250,50")
+  if (limpio.indexOf(".") !== -1 && limpio.indexOf(",") !== -1) {
+    if (limpio.lastIndexOf(",") > limpio.lastIndexOf(".")) {
+      limpio = limpio.replace(/\./g, "").replace(",", ".");
+    } else {
+      limpio = limpio.replace(/,/g, "");
+    }
+  } else {
+    limpio = limpio.replace(",", ".");
+  }
+  var num = parseFloat(limpio);
+  return isNaN(num) ? 0 : num;
+}
+
+/**
+ * Normaliza texto eliminando tildes, espacios extremos y pasando a mayúsculas.
+ */
+function normalizarClave_(val) {
+  if (val === null || val === undefined) return "";
+  return val.toString()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .trim();
+}
+
+/**
+ * Normaliza el identificador de factura (ej. 5132, "5132 ", "5132.0" -> "5132").
+ */
+function normalizarFacturaId_(val) {
+  if (val === null || val === undefined) return "";
+  var s = val.toString().trim();
+  if (!s) return "";
+  return s.replace(/\.0+$/, "");
+}
+
+/**
+ * Reconcilia en lote el histórico entre Cobranza (fuente real de saldos) y Ventas.
+ * - Alinea facturas PAGADO / ANULADA en Cobranza que quedaron como CREDITO en Ventas.
+ * - Limpia filas duplicadas pendientes en Cobranza cuyo par exacto (Factura + Cliente) ya fue PAGADO.
+ * - Sincroniza facturas ANULADA en Ventas que hubiesen quedado abiertas en Cobranza.
+ * - Consulta confirmación antes de escribir y ofrece alinear facturas CREDITO huérfanas antiguas.
+ */
+function reconciliarCobranzaYVentas() {
+  var ui = SpreadsheetApp.getUi();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    ui.alert("Operación en curso", "Otro usuario está procesando una operación en este momento. Intente de nuevo en unos segundos.", ui.ButtonSet.OK);
+    return;
+  }
+
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var hojaCob = ss.getSheetByName("Cobranza");
+    var hojaVen = ss.getSheetByName("Ventas");
+
+    if (!hojaCob || !hojaVen) {
+      ui.alert("Error", "No se encontraron las hojas 'Cobranza' o 'Ventas'.", ui.ButtonSet.OK);
+      return;
+    }
+
+    var datosCob = hojaCob.getDataRange().getValues();
+    var datosVen = hojaVen.getDataRange().getValues();
+
+    // 1. Indexar Cobranza por (Factura || Cliente) y por Factura sola
+    var cobPorPar = {};
+    var cobClientesPorFac = {};
+
+    for (var c = 1; c < datosCob.length; c++) {
+      var facCob = normalizarFacturaId_(datosCob[c][1]);
+      if (!facCob) continue;
+      var cliCob = normalizarClave_(datosCob[c][3]);
+      var parKey = facCob + "||" + cliCob;
+
+      var totalCob = parseMontoSeguro_(datosCob[c][5]);
+      var abonadoCob = parseMontoSeguro_(datosCob[c][6]);
+      var saldoCob = parseMontoSeguro_(datosCob[c][7]);
+      var estCob = normalizarClave_(datosCob[c][8]);
+      var obsCob = datosCob[c][10] ? datosCob[c][10].toString().trim() : "";
+
+      if (!cobPorPar[parKey]) {
+        cobPorPar[parKey] = [];
+      }
+      cobPorPar[parKey].push({
+        idx: c, // índice 0-based en datosCob
+        filaHoja: c + 1,
+        fac: facCob,
+        cli: cliCob,
+        total: totalCob,
+        abonado: abonadoCob,
+        saldo: saldoCob,
+        estatus: estCob,
+        obs: obsCob
+      });
+
+      if (!cobClientesPorFac[facCob]) {
+        cobClientesPorFac[facCob] = {};
+      }
+      cobClientesPorFac[facCob][cliCob] = parKey;
+    }
+
+    // Helper para obtener registros de Cobranza correspondientes a una venta
+    var obtenerGrupoCob_ = function(facId, cliNorm, clientesVentasEnFac) {
+      var exactKey = facId + "||" + cliNorm;
+      if (cobPorPar[exactKey]) return cobPorPar[exactKey];
+      // Respaldo seguro solo si ese # de factura tiene 1 único cliente en Cobranza y 1 único cliente en Ventas
+      var mapaCliCob = cobClientesPorFac[facId];
+      if (mapaCliCob) {
+        var listaClisCob = Object.keys(mapaCliCob);
+        var listaClisVen = Object.keys(clientesVentasEnFac[facId] || {});
+        if (listaClisCob.length === 1 && listaClisVen.length === 1) {
+          return cobPorPar[mapaCliCob[listaClisCob[0]]];
+        }
+      }
+      return null;
     };
+
+    // 2. Indexar Ventas por factura y cliente (empieza en 0 porque Ventas no tiene encabezado)
+    var venClientesPorFac = {};
+    var estadoVentasPorPar = {}; // parKey -> { tieneCredito, tienePagado, tieneAnulada, filasIndices: [] }
+
+    for (var v = 0; v < datosVen.length; v++) {
+      var facVen = normalizarFacturaId_(datosVen[v][0]);
+      if (!facVen) continue;
+      // Saltar posible encabezado si algún día se agrega
+      if (facVen.toUpperCase() === "FACTURA" || facVen.toUpperCase() === "# FACTURA") continue;
+
+      var cliVen = normalizarClave_(datosVen[v][2]);
+      if (!venClientesPorFac[facVen]) venClientesPorFac[facVen] = {};
+      venClientesPorFac[facVen][cliVen] = true;
+
+      var parVen = facVen + "||" + cliVen;
+      if (!estadoVentasPorPar[parVen]) {
+        estadoVentasPorPar[parVen] = {
+          fac: facVen,
+          cli: cliVen,
+          clienteOriginal: datosVen[v][2] ? datosVen[v][2].toString().trim() : "",
+          tieneCredito: false,
+          tienePagado: false,
+          tieneAnulada: false,
+          montoCredito: 0,
+          filas: []
+        };
+      }
+      var estVen = normalizarClave_(datosVen[v][8]);
+      var subVen = parseMontoSeguro_(datosVen[v][7]);
+      if (estVen === "CREDITO") {
+        estadoVentasPorPar[parVen].tieneCredito = true;
+        estadoVentasPorPar[parVen].montoCredito += subVen;
+      } else if (estVen === "PAGADO") {
+        estadoVentasPorPar[parVen].tienePagado = true;
+      } else if (estVen === "ANULADA") {
+        estadoVentasPorPar[parVen].tieneAnulada = true;
+      }
+      estadoVentasPorPar[parVen].filas.push(v);
+    }
+
+    // 3. Evaluar discrepancias
+    var cambiosVentas = {}; // idxVenta -> { estado, metodo }
+    var facturasVentasSincronizadas = {};
+    var montoDescuadreCorregido = 0;
+
+    var cambiosCobranza = {}; // idxCob -> { abonado, saldo, estatus, obs }
+    var duplicadosCobCerrados = 0;
+    var anuladasSincronizadasEnCob = 0;
+
+    var huerfanasCredito = []; // Facturas CREDITO en Ventas que no existen en Cobranza
+
+    // 3A. Detectar duplicados pendientes en Cobranza donde el mismo (Factura + Cliente) ya tiene una fila PAGADO
+    for (var pk in cobPorPar) {
+      var grupo = cobPorPar[pk];
+      if (grupo.length > 1) {
+        var filaPagada = null;
+        for (var g = 0; g < grupo.length; g++) {
+          if (grupo[g].estatus === "PAGADO" || (grupo[g].total > 0 && grupo[g].saldo <= 0.01 && grupo[g].estatus !== "ANULADA")) {
+            filaPagada = grupo[g];
+            break;
+          }
+        }
+        if (filaPagada) {
+          for (var g2 = 0; g2 < grupo.length; g2++) {
+            var cand = grupo[g2];
+            if (cand.idx !== filaPagada.idx && cand.saldo > 0.01 && cand.abonado <= 0.01 && Math.abs(cand.total - filaPagada.total) < 0.05) {
+              cambiosCobranza[cand.idx] = {
+                abonado: 0,
+                saldo: 0,
+                estatus: "ANULADA",
+                obs: (cand.obs ? cand.obs + " | " : "") + "Duplicado anulado en reconciliación (factura ya pagada)"
+              };
+              cand.saldo = 0;
+              cand.estatus = "ANULADA";
+              duplicadosCobCerrados++;
+            }
+          }
+        }
+      }
+    }
+
+    // 3B. Cruzar cada factura de Ventas contra Cobranza
+    for (var pv in estadoVentasPorPar) {
+      var infoV = estadoVentasPorPar[pv];
+      var grupoCob = obtenerGrupoCob_(infoV.fac, infoV.cli, venClientesPorFac);
+
+      // Si en Ventas toda la factura está ANULADA pero en Cobranza sigue con saldo > 0
+      if (infoV.tieneAnulada && !infoV.tieneCredito && !infoV.tienePagado && grupoCob) {
+        for (var ca = 0; ca < grupoCob.length; ca++) {
+          if (grupoCob[ca].saldo > 0.01 || grupoCob[ca].estatus !== "ANULADA") {
+            cambiosCobranza[grupoCob[ca].idx] = {
+              abonado: grupoCob[ca].abonado,
+              saldo: 0,
+              estatus: "ANULADA",
+              obs: (grupoCob[ca].obs ? grupoCob[ca].obs + " | " : "") + "Sincronizada ANULADA desde Ventas"
+            };
+            anuladasSincronizadasEnCob++;
+          }
+        }
+        continue;
+      }
+
+      if (!infoV.tieneCredito) continue;
+
+      if (!grupoCob || grupoCob.length === 0) {
+        huerfanasCredito.push(infoV);
+        continue;
+      }
+
+      // Verificar si en Cobranza ya está totalmente pagada o anulada (ninguna fila con saldo pendiente > 0.01)
+      var saldoPendienteGrupo = 0;
+      var tienePagadaCob = false;
+      var todasAnuladasCob = true;
+      var metodoCob = "";
+
+      for (var cg = 0; cg < grupoCob.length; cg++) {
+        var rc = grupoCob[cg];
+        if (rc.estatus !== "ANULADA") {
+          todasAnuladasCob = false;
+          if (rc.estatus !== "PAGADO" && rc.saldo > 0.01) {
+            saldoPendienteGrupo += rc.saldo;
+          }
+        }
+        if (rc.estatus === "PAGADO" || (rc.total > 0 && rc.saldo <= 0.01 && rc.estatus !== "ANULADA")) {
+          tienePagadaCob = true;
+          if (rc.obs && !metodoCob) metodoCob = rc.obs;
+        }
+      }
+
+      if (saldoPendienteGrupo <= 0.01 && (tienePagadaCob || todasAnuladasCob)) {
+        var estadoDestino = todasAnuladasCob ? "ANULADA" : "PAGADO";
+        facturasVentasSincronizadas[infoV.fac] = true;
+        montoDescuadreCorregido += infoV.montoCredito;
+
+        for (var fv = 0; fv < infoV.filas.length; fv++) {
+          var rowIdx = infoV.filas[fv];
+          var estFilaActual = normalizarClave_(datosVen[rowIdx][8]);
+          if (estFilaActual === "CREDITO") {
+            var metFilaActual = datosVen[rowIdx][9] ? datosVen[rowIdx][9].toString().trim() : "";
+            var metNorm = normalizarClave_(metFilaActual);
+            var nuevoMetodo = metFilaActual;
+            if (estadoDestino === "PAGADO" && metodoCob && (!metFilaActual || metNorm === "CREDITO" || metNorm === "SIN ENTRADA")) {
+              nuevoMetodo = metodoCob;
+            }
+            cambiosVentas[rowIdx] = {
+              estado: estadoDestino,
+              metodo: nuevoMetodo
+            };
+          }
+        }
+      }
+    }
+
+    var cantFacturasSinc = Object.keys(facturasVentasSincronizadas).length;
+    var cantFilasVentas = Object.keys(cambiosVentas).length;
+    var cantFilasCob = Object.keys(cambiosCobranza).length;
+
+    if (cantFilasVentas === 0 && cantFilasCob === 0 && huerfanasCredito.length === 0) {
+      ui.alert("✅ Sistema Cuadrado", "Las hojas Ventas y Cobranza ya están 100% sincronizadas. No se requieren ajustes.", ui.ButtonSet.OK);
+      return;
+    }
+
+    var resumenMsg =
+      "Diagnóstico encontrado:\n\n" +
+      "• Facturas ya PAGADAS/ANULADAS en Cobranza que siguen como CREDITO en Ventas: " + cantFacturasSinc +
+      " (" + cantFilasVentas + " líneas, $" + montoDescuadreCorregido.toFixed(2) + ")\n" +
+      "• Filas duplicadas pendientes en Cobranza (con par ya pagado): " + duplicadosCobCerrados + "\n" +
+      "• Facturas anuladas sincronizadas en Cobranza: " + anuladasSincronizadasEnCob + "\n" +
+      "• Facturas antiguas en CREDITO en Ventas sin registro en Cobranza: " + huerfanasCredito.length + "\n\n" +
+      "¿Desea aplicar ahora la sincronización en lote?";
+
+    var resp = ui.alert("🔄 Reconciliación Cobranza ↔ Ventas", resumenMsg, ui.ButtonSet.YES_NO);
+    if (resp !== ui.Button.YES) {
+      return;
+    }
+
+    // Opción adicional para las facturas CREDITO antiguas que no tienen fila en Cobranza
+    var huerfanasMarcadas = 0;
+    if (huerfanasCredito.length > 0) {
+      var sumaHuerfanas = huerfanasCredito.reduce(function(acc, h) { return acc + h.montoCredito; }, 0);
+      var listaNums = huerfanasCredito.slice(0, 15).map(function(h) { return "#" + h.fac; }).join(", ");
+      if (huerfanasCredito.length > 15) listaNums += "...";
+
+      var respHuerfanas = ui.alert(
+        "Facturas CREDITO sin registro en Cobranza",
+        "Se detectaron " + huerfanasCredito.length + " facturas (" + listaNums + ") por un total de $" + sumaHuerfanas.toFixed(2) +
+        " que figuran como CREDITO en Ventas pero no existen en Cobranza.\n\n" +
+        "• Presione SÍ para marcarlas también como PAGADO en Ventas y cuadrar ambas hojas al 100%.\n" +
+        "• Presione NO para dejarlas sin cambios y revisarlas manualmente.",
+        ui.ButtonSet.YES_NO
+      );
+
+      if (respHuerfanas === ui.Button.YES) {
+        huerfanasCredito.forEach(function(h) {
+          huerfanasMarcadas++;
+          h.filas.forEach(function(rIdx) {
+            if (normalizarClave_(datosVen[rIdx][8]) === "CREDITO") {
+              cambiosVentas[rIdx] = {
+                estado: "PAGADO",
+                metodo: datosVen[rIdx][9] ? datosVen[rIdx][9].toString().trim() : "Sincronizado"
+              };
+            }
+          });
+        });
+      }
+    }
+
+    // 4. Escritura rápida en bloque sobre Ventas (solo Columnas I y J)
+    var totalFilasVentasActualizadas = Object.keys(cambiosVentas).length;
+    if (totalFilasVentasActualizadas > 0) {
+      var rangoIJ = hojaVen.getRange(1, 9, datosVen.length, 2);
+      var valoresIJ = rangoIJ.getValues();
+      for (var idxStr in cambiosVentas) {
+        var idxNum = Number(idxStr);
+        valoresIJ[idxNum][0] = cambiosVentas[idxStr].estado;
+        if (cambiosVentas[idxStr].metodo) {
+          valoresIJ[idxNum][1] = cambiosVentas[idxStr].metodo;
+        }
+      }
+      rangoIJ.setValues(valoresIJ);
+    }
+
+    // 5. Escritura puntual sobre Cobranza (Columnas G..K de las filas ajustadas)
+    for (var cobIdxStr in cambiosCobranza) {
+      var cobIdx = Number(cobIdxStr);
+      var cambioC = cambiosCobranza[cobIdxStr];
+      var fechaUlt = datosCob[cobIdx][9] || new Date();
+      hojaCob.getRange(cobIdx + 1, 7, 1, 5).setValues([[
+        cambioC.abonado,
+        cambioC.saldo,
+        cambioC.estatus,
+        fechaUlt,
+        cambioC.obs
+      ]]);
+    }
+
+    SpreadsheetApp.flush();
+    ui.alert(
+      "✅ Reconciliación Completada",
+      "• Facturas sincronizadas en Ventas: " + (cantFacturasSinc + huerfanasMarcadas) + " (" + totalFilasVentasActualizadas + " líneas actualizadas)\n" +
+      "• Registros saneados en Cobranza: " + cantFilasCob + "\n\n" +
+      "Ahora Resumen de Ventas, Consulta de Clientes y Resumen de Deudores reflejan la deuda real sincronizada.",
+      ui.ButtonSet.OK
+    );
+  } finally {
+    lock.releaseLock();
   }
 }

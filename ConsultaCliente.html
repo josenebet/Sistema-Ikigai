@@ -99,6 +99,7 @@
     .status-badge { padding: 5px 10px; border-radius: 20px; font-weight: 700; font-size: 10px; text-transform: uppercase; }
     .badge-pagado { background: var(--success-badge); color: var(--success-text); }
     .badge-credito { background: var(--warning-badge); color: var(--warning-text); }
+    .badge-anulada { background: #e2e8f0; color: #4a5568; }
 
     .btn-pagar {
       background: var(--ikigai-gold);
@@ -107,6 +108,50 @@
       padding: 4px 8px;
       border-radius: 6px;
       font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-left: 4px;
+    }
+    .btn-pagar:disabled, .btn-search:disabled, .btn-deudores:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    /* Modal de Pago Unificado */
+    .modal-overlay {
+      display: none;
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.48);
+      z-index: 999;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-card {
+      background: white;
+      border-radius: 14px;
+      padding: 22px;
+      width: 380px;
+      max-width: 92%;
+      border-top: 5px solid var(--ikigai-brown);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
+    }
+    .modal-card h4 {
+      margin: 0 0 10px 0;
+      font-family: 'Quicksand', sans-serif;
+      color: var(--ikigai-brown);
+    }
+    .modal-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .modal-actions button {
+      flex: 1;
+      padding: 10px;
+      border-radius: 8px;
+      border: none;
+      font-family: 'Quicksand', sans-serif;
       font-weight: 700;
       cursor: pointer;
     }
@@ -169,14 +214,17 @@
   </div>
 
   <div id="seccionReporte">
-    <h3 style="margin-top:0; color: var(--danger-solid); font-family: 'Quicksand';">Cuentas por Cobrar</h3>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <h3 style="margin:0; color: var(--danger-solid); font-family: 'Quicksand';">Cuentas por Cobrar (Cobranza Real)</h3>
+      <div id="resumenTotalCxC" style="font-family:'Quicksand'; font-weight:700; font-size:1.15rem; color:var(--danger-solid);">Total: $0.00</div>
+    </div>
     <div class="table-wrapper" style="max-height: 250px; overflow-y: auto;">
       <table>
         <thead>
           <tr style="background: var(--danger-solid);">
             <th style="color:white; background: var(--danger-solid);">Cliente</th>
             <th style="color:white; background: var(--danger-solid);">C.I. / RIF</th>
-            <th style="color:white; background: var(--danger-solid);">Deuda ($)</th>
+            <th style="color:white; background: var(--danger-solid);">Deuda Pendiente ($)</th>
             <th style="color:white; background: var(--danger-solid);">Acción</th>
           </tr>
         </thead>
@@ -192,6 +240,7 @@
         <tr>
           <th>Fact #</th>
           <th>Fecha</th>
+          <th>Cliente</th>
           <th>Producto</th>
           <th>Cant.</th>
           <th>Total $</th>
@@ -199,55 +248,101 @@
         </tr>
       </thead>
       <tbody>
-        <tr><td colspan='6' style='text-align:center; padding: 30px; color: #999;'>Inicie una búsqueda para ver el historial</td></tr>
+        <tr><td colspan='7' style='text-align:center; padding: 30px; color: #999;'>Inicie una búsqueda para ver el historial</td></tr>
       </tbody>
     </table>
   </div>
 
+  <!-- Modal para seleccionar Método de Pago y actualizar Cobranza + Ventas -->
+  <div id="modalPagoFactura" class="modal-overlay">
+    <div class="modal-card">
+      <h4>Liquidar Factura #<span id="mFacNum"></span></h4>
+      <p style="margin: 4px 0; font-size: 13px;"><strong>Cliente:</strong> <span id="mFacCliente"></span></p>
+      <p id="mFacSaldoWrap" style="margin: 4px 0 12px 0; font-size: 13px;"><strong>Saldo pendiente:</strong> <span id="mFacSaldo" style="color: var(--danger-solid); font-weight: 700;"></span></p>
+      <label for="mMetodoPago">Método de Pago Recibido:</label>
+      <select id="mMetodoPago" style="width: 100%; box-sizing: border-box;">
+        <option value="Punto de Venta">Punto de Venta</option>
+        <option value="Pago Móvil">Pago Móvil</option>
+        <option value="Efectivo Dólares">Efectivo Dólares</option>
+        <option value="Efectivo Bolívares">Efectivo Bolívares</option>
+        <option value="Banco">Banco (Transferencia)</option>
+      </select>
+      <div class="modal-actions">
+        <button type="button" id="btnCancelarModal" onclick="cerrarModalPago()" style="background: #e2e8f0; color: #333;">Cancelar</button>
+        <button type="button" id="btnConfirmarModal" onclick="ejecutarPagoModal()" style="background: var(--ikigai-brown); color: white;">Confirmar Pago</button>
+      </div>
+    </div>
+  </div>
+
   <script>
-    // Se mantienen todas tus funciones originales de JS para asegurar el funcionamiento
+    let resultadosActuales = [];
+    let reporteDeudoresActual = [];
+    let pagoSeleccionado = null;
+    let procesandoPago = false;
+
     function ejecutarBusqueda() {
       const filtros = {
-        cliente: document.getElementById('f_cliente').value,
-        numFactura: document.getElementById('f_factura').value,
+        cliente: document.getElementById('f_cliente').value.trim(),
+        numFactura: document.getElementById('f_factura').value.trim(),
         fechaInicio: document.getElementById('f_inicio').value,
         fechaFin: document.getElementById('f_fin').value
       };
 
-      if (!filtros.cliente && !filtros.numFactura) return alert("Seleccione al menos un cliente o nro de factura");
+      if (!filtros.cliente && !filtros.numFactura && !filtros.fechaInicio && !filtros.fechaFin) {
+        return alert("Ingrese al menos un cliente, número de factura o rango de fechas.");
+      }
 
       const tbody = document.querySelector('#tablaResultados tbody');
-      tbody.innerHTML = "<tr><td colspan='6' style='text-align:center'>Buscando en registros...</td></tr>";
+      tbody.innerHTML = "<tr><td colspan='7' style='text-align:center'>Buscando en registros...</td></tr>";
 
-      google.script.run.withSuccessHandler(renderizarTabla).buscarVentasCliente(filtros);
+      google.script.run
+        .withSuccessHandler(renderizarTabla)
+        .withFailureHandler(function(err) {
+          tbody.innerHTML = "<tr><td colspan='7' style='text-align:center; color:#c53030;'>Error al consultar: " + (err && err.message ? err.message : err) + "</td></tr>";
+        })
+        .buscarVentasCliente(filtros);
     }
 
     function renderizarTabla(res) {
+      resultadosActuales = res || [];
       const tbody = document.querySelector('#tablaResultados tbody');
       tbody.innerHTML = "";
       
-      if (res.length === 0) {
-        tbody.innerHTML = "<tr><td colspan='6' style='text-align:center'>No se encontraron registros.</td></tr>";
+      if (resultadosActuales.length === 0) {
+        tbody.innerHTML = "<tr><td colspan='7' style='text-align:center'>No se encontraron registros.</td></tr>";
         return;
       }
 
-      res.forEach(item => {
-        const isCredito = item.estatus === "CREDITO";
-        const badgeClass = isCredito ? "badge-credito" : "badge-pagado";
+      // Calcular suma total por factura dentro de los resultados para mostrar referencia si no vino saldoFactura
+      const totalPorFac = {};
+      resultadosActuales.forEach(item => {
+        const key = item.factura + "||" + (item.cliente || "");
+        totalPorFac[key] = (totalPorFac[key] || 0) + (parseFloat(item.total) || 0);
+      });
+
+      resultadosActuales.forEach((item, idx) => {
+        const est = (item.estatus || "").toUpperCase();
+        const isCredito = est === "CREDITO";
+        const isAnulada = est === "ANULADA";
+        const badgeClass = isCredito ? "badge-credito" : (isAnulada ? "badge-anulada" : "badge-pagado");
+        const montoNum = parseFloat(item.total) || 0;
+        const key = item.factura + "||" + (item.cliente || "");
+        item._totalCalculado = totalPorFac[key] || montoNum;
         
         const botonPago = isCredito 
-          ? `<button class="btn-pagar" onclick="confirmarPago('${item.factura}')">PAGAR</button>` 
+          ? `<button class="btn-pagar" onclick="abrirModalPago(${idx})">PAGAR</button>` 
           : "";
 
         tbody.innerHTML += `
           <tr>
             <td style="font-weight:bold;">${item.factura}</td>
             <td>${item.fecha}</td>
+            <td>${item.cliente || ""}</td>
             <td>${item.producto}</td>
             <td>${item.cantidad}</td>
-            <td style="font-weight:bold; color:var(--ikigai-brown);">$${item.total.toFixed(2)}</td>
+            <td style="font-weight:bold; color:var(--ikigai-brown);">$${montoNum.toFixed(2)}</td>
             <td>
-              <span class="status-badge ${badgeClass}">${item.estatus}</span>
+              <span class="status-badge ${badgeClass}">${est}</span>
               ${botonPago}
             </td>
           </tr>
@@ -255,44 +350,104 @@
       });
     }
 
-    function confirmarPago(nroFactura) {
-      const cliente = document.getElementById('f_cliente').value;
-      if (confirm("¿Marcar factura #" + nroFactura + " como PAGADA?")) {
-        google.script.run.withSuccessHandler(function(mensaje) {
+    function abrirModalPago(idx) {
+      if (procesandoPago) return;
+      const item = resultadosActuales[idx];
+      if (!item) return;
+      pagoSeleccionado = item;
+
+      document.getElementById('mFacNum').innerText = item.factura;
+      document.getElementById('mFacCliente').innerText = item.cliente || "(Sin nombre)";
+      const saldoMostrar = (item.saldoFactura !== null && item.saldoFactura !== undefined)
+        ? parseFloat(item.saldoFactura)
+        : (item._totalCalculado || parseFloat(item.total) || 0);
+      document.getElementById('mFacSaldo').innerText = "$" + saldoMostrar.toFixed(2);
+      document.getElementById('modalPagoFactura').style.display = 'flex';
+    }
+
+    function cerrarModalPago() {
+      if (procesandoPago) return;
+      pagoSeleccionado = null;
+      document.getElementById('modalPagoFactura').style.display = 'none';
+    }
+
+    function ejecutarPagoModal() {
+      if (procesandoPago || !pagoSeleccionado) return;
+      const metodo = document.getElementById('mMetodoPago').value;
+      const btnConfirm = document.getElementById('btnConfirmarModal');
+      const btnCancel = document.getElementById('btnCancelarModal');
+
+      procesandoPago = true;
+      btnConfirm.disabled = true;
+      btnCancel.disabled = true;
+      btnConfirm.innerText = "Procesando...";
+
+      google.script.run
+        .withSuccessHandler(function(mensaje) {
+          procesandoPago = false;
+          btnConfirm.disabled = false;
+          btnCancel.disabled = false;
+          btnConfirm.innerText = "Confirmar Pago";
+          cerrarModalPago();
           alert(mensaje);
           ejecutarBusqueda();
-        }).registrarPagoFactura(nroFactura, cliente);
-      }
+          if (document.getElementById('seccionReporte').style.display === 'block') {
+            verCuentasPorCobrar();
+          }
+        })
+        .withFailureHandler(function(err) {
+          procesandoPago = false;
+          btnConfirm.disabled = false;
+          btnCancel.disabled = false;
+          btnConfirm.innerText = "Confirmar Pago";
+          alert("Error al registrar el pago: " + (err && err.message ? err.message : err));
+        })
+        .registrarPagoFactura(pagoSeleccionado.factura, pagoSeleccionado.cliente, metodo);
     }
 
     function verCuentasPorCobrar() {
       const seccion = document.getElementById('seccionReporte');
       const tbody = document.getElementById('bodyReporte');
+      const totalLabel = document.getElementById('resumenTotalCxC');
       seccion.style.display = 'block';
-      tbody.innerHTML = "<tr><td colspan='4' style='text-align:center'>Consultando cocina de datos...</td></tr>";
+      tbody.innerHTML = "<tr><td colspan='4' style='text-align:center'>Consultando saldos reales en Cobranza...</td></tr>";
       
-      google.script.run.withSuccessHandler(function(reporte) {
-        tbody.innerHTML = "";
-        if (!reporte || reporte.length === 0) {
-          tbody.innerHTML = "<tr><td colspan='4' style='text-align:center'>No hay deudas pendientes.</td></tr>";
-          return;
-        }
+      google.script.run
+        .withSuccessHandler(function(reporte) {
+          reporteDeudoresActual = reporte || [];
+          tbody.innerHTML = "";
+          if (reporteDeudoresActual.length === 0) {
+            totalLabel.innerText = "Total: $0.00";
+            tbody.innerHTML = "<tr><td colspan='4' style='text-align:center'>No hay deudas pendientes.</td></tr>";
+            return;
+          }
 
-        reporte.forEach(item => {
-          tbody.innerHTML += `
-            <tr>
-              <td style="font-weight:600;">${item.nombre}</td>
-              <td>${item.ci}</td>
-              <td style="color:var(--danger-solid); font-weight:bold;">$${item.deuda.toFixed(2)}</td>
-              <td><button onclick="cargarCliente('${item.nombre}')" style="background:var(--ikigai-brown); color:white; border:none; padding:5px 10px; border-radius:5px; cursor:pointer; font-size:10px; font-weight:700;">DETALLE</button></td>
-            </tr>
-          `;
-        });
-      }).obtenerReporteCuentasPorCobrar();
+          let granTotal = 0;
+          reporteDeudoresActual.forEach((item, idx) => {
+            const deudaNum = parseFloat(item.deuda) || 0;
+            granTotal += deudaNum;
+            tbody.innerHTML += `
+              <tr>
+                <td style="font-weight:600;">${item.nombre}</td>
+                <td>${item.ci || ""}</td>
+                <td style="color:var(--danger-solid); font-weight:bold;">$${deudaNum.toFixed(2)}</td>
+                <td><button onclick="cargarClienteIndice(${idx})" style="background:var(--ikigai-brown); color:white; border:none; padding:5px 10px; border-radius:5px; cursor:pointer; font-size:10px; font-weight:700;">DETALLE</button></td>
+              </tr>
+            `;
+          });
+          totalLabel.innerText = "Total: $" + granTotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+        })
+        .withFailureHandler(function(err) {
+          tbody.innerHTML = "<tr><td colspan='4' style='text-align:center; color:#c53030;'>Error: " + (err && err.message ? err.message : err) + "</td></tr>";
+        })
+        .obtenerReporteCuentasPorCobrar();
     }
 
-    function cargarCliente(nombre) {
-      document.getElementById('f_cliente').value = nombre;
+    function cargarClienteIndice(idx) {
+      const item = reporteDeudoresActual[idx];
+      if (!item) return;
+      document.getElementById('f_cliente').value = item.nombre;
+      document.getElementById('f_factura').value = "";
       ejecutarBusqueda();
       window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
     }

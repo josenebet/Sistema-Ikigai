@@ -138,6 +138,7 @@
               <option value="">TODOS</option>
               <option value="PENDIENTE">PENDIENTE</option>
               <option value="PAGADO">PAGADO</option>
+              <option value="ANULADA">ANULADA</option>
             </select>
           </div>
           <div class="form-group col-md-2">
@@ -167,7 +168,7 @@
             </select>
           </div>
           <div class="col-md-4">
-            <button class="btn btn-gold btn-lg btn-block mt-3 shadow-sm" onclick="procesarPagoCascada()">
+            <button id="btnCascada" class="btn btn-gold btn-lg btn-block mt-3 shadow-sm" onclick="procesarPagoCascada()">
               Distribuir en Facturas
             </button>
           </div>
@@ -208,7 +209,7 @@
           </div>
           <div class="col-md-3">
             <label>Monto a Recibir:</label>
-            <input type="number" id="montoAbono" class="form-control border-gold" step="0.01">
+            <input type="number" id="montoAbono" class="form-control border-gold" min="0.01" step="0.01">
           </div>
           <div class="col-md-3">
             <label>Método de Pago:</label>
@@ -220,10 +221,11 @@
           </div>
           <div class="col-md-3">
             <label>&nbsp;</label>
-            <button class="btn btn-ikigai btn-block" onclick="procesar()">Confirmar Abono</button>
+            <button id="btnConfirmarAbono" class="btn btn-ikigai btn-block" onclick="procesar()">Confirmar Abono</button>
           </div>
         </div>
         <input type="hidden" id="filaRef">
+        <input type="hidden" id="facturaRef">
       </div>
       
       <div id="mensaje" class="mt-3"></div>
@@ -231,6 +233,21 @@
 
     <script>
       let datosFiltrados = []; // Variable global para el pago en cascada
+      let procesandoCobranza = false;
+
+      function setBloqueoCobranza(activo) {
+        procesandoCobranza = activo;
+        var btnAbono = document.getElementById('btnConfirmarAbono');
+        var btnCascada = document.getElementById('btnCascada');
+        if (btnAbono) {
+          btnAbono.disabled = activo;
+          btnAbono.innerText = activo ? "Procesando..." : "Confirmar Abono";
+        }
+        if (btnCascada) {
+          btnCascada.disabled = activo;
+          btnCascada.innerText = activo ? "Procesando..." : "Distribuir en Facturas";
+        }
+      }
 
       document.getElementById('fNombre').addEventListener('input', function(e) {
         var opciones = document.querySelectorAll('#clientesList option');
@@ -254,7 +271,7 @@
         document.getElementById('pieTabla').style.display = 'none';
         
         google.script.run.withSuccessHandler(function(resultados) {
-          datosFiltrados = resultados; 
+          datosFiltrados = resultados || []; 
           var cuerpo = document.getElementById('cuerpoTabla');
           var pie = document.getElementById('pieTabla');
           var totalTxt = document.getElementById('totalDeudas');
@@ -262,103 +279,176 @@
           
           var sumaTotal = 0;
 
-          if(resultados && resultados.length > 0) {
-            resultados.forEach(function(r) {
-              sumaTotal += parseFloat(r.saldo);
-              var badge = r.estatus === 'PAGADO' ? 'badge-success' : 'badge-warning';
-              var colorSaldo = r.saldo > 0 ? 'text-danger' : 'text-success';
+          if (resultados && resultados.length > 0) {
+            resultados.forEach(function(r, idx) {
+              var saldoNum = parseFloat(r.saldo) || 0;
+              var estUpper = (r.estatus || '').toString().toUpperCase();
+              if (estUpper !== 'PAGADO' && estUpper !== 'ANULADA') {
+                sumaTotal += saldoNum;
+              }
+              var badge = estUpper === 'PAGADO'
+                ? 'badge-success'
+                : (estUpper === 'ANULADA' ? 'badge-secondary' : 'badge-warning');
+              var colorSaldo = saldoNum > 0.005 ? 'text-danger' : 'text-success';
+              var puedeAbonar = (estUpper !== 'PAGADO' && estUpper !== 'ANULADA' && saldoNum > 0.005);
+              var accionHtml = puedeAbonar
+                ? `<button class="btn btn-sm btn-gold" onclick="seleccionarIndice(${idx})">Abonar</button>`
+                : `<span class="text-muted small">${estUpper === 'ANULADA' ? 'Anulada' : 'Liquidada'}</span>`;
               
               var filaHtml = `<tr>
                 <td class="align-middle"><b>#${r.factura}</b></td>
                 <td class="align-middle">${r.cliente}</td>
                 <td class="align-middle"><span class="badge ${badge}">${r.estatus}</span></td>
-                <td class="text-right align-middle font-weight-bold ${colorSaldo}">$${parseFloat(r.saldo).toFixed(2)}</td>
-                <td class="text-center">
-                  ${r.estatus !== 'PAGADO' ? `<button class="btn btn-sm btn-gold" onclick='seleccionar(${JSON.stringify(r)})'>Abonar</button>` : '<span class="text-muted small">Liquidada</span>'}
-                </td>
+                <td class="text-right align-middle font-weight-bold ${colorSaldo}">$${saldoNum.toFixed(2)}</td>
+                <td class="text-center">${accionHtml}</td>
               </tr>`;
               cuerpo.innerHTML += filaHtml;
             });
 
-            totalTxt.innerText = "$" + sumaTotal.toLocaleString('en-US', {minimumFractionDigits: 2});
+            totalTxt.innerText = "$" + sumaTotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
             pie.style.display = 'table-footer-group';
           } else {
-            cuerpo.innerHTML = '<tr><td colspan="5" class="text-center py-4">No se encontraron deudas pendientes.</td></tr>';
+            cuerpo.innerHTML = '<tr><td colspan="5" class="text-center py-4">No se encontraron registros para esos filtros.</td></tr>';
             pie.style.display = 'none';
           }
+        }).withFailureHandler(function(err) {
+          document.getElementById('cuerpoTabla').innerHTML = '<tr><td colspan="5" class="text-center text-danger py-4">Error al buscar registros: ' + (err && err.message ? err.message : err) + '</td></tr>';
         }).buscarRegistro(filtros);
       }
 
-      function seleccionar(reg) {
+      function seleccionarIndice(idx) {
+        var reg = datosFiltrados[idx];
+        if (!reg) return;
+        var saldoNum = parseFloat(reg.saldo) || 0;
         document.getElementById('infoCliente').style.display = 'block';
-        document.getElementById('nombreTxt').innerText = reg.cliente;
-        document.getElementById('saldoTxt').innerText = reg.saldo.toFixed(2);
+        document.getElementById('nombreTxt').innerText = reg.cliente + " (Fact. #" + reg.factura + ")";
+        document.getElementById('saldoTxt').innerText = saldoNum.toFixed(2);
         document.getElementById('filaRef').value = reg.fila;
+        document.getElementById('facturaRef').value = reg.factura;
+        var inputAbono = document.getElementById('montoAbono');
+        inputAbono.value = "";
+        inputAbono.max = saldoNum.toFixed(2);
+        inputAbono.placeholder = "Máx: $" + saldoNum.toFixed(2);
         window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
       }
 
       function procesar() {
-        var monto = parseFloat(document.getElementById('montoAbono').value);
-        var saldoActual = parseFloat(document.getElementById('saldoTxt').innerText);
+        if (procesandoCobranza) return;
 
-        if(!monto || monto <= 0) return alert("Ingrese un monto válido");
+        var monto = parseFloat((document.getElementById('montoAbono').value || "").replace(",", "."));
+        var saldoActual = parseFloat(document.getElementById('saldoTxt').innerText) || 0;
+
+        if (!monto || monto <= 0) return alert("Ingrese un monto válido mayor a $0.00.");
+        if (monto > saldoActual + 0.009) {
+          return alert("El abono ($" + monto.toFixed(2) + ") no puede superar el saldo pendiente de la factura ($" + saldoActual.toFixed(2) + ").\n\nSi desea pagar varias facturas a la vez, utilice Pago en Cascada.");
+        }
         
         var datos = {
           fila: document.getElementById('filaRef').value,
-          monto: monto,
+          facturaNum: document.getElementById('facturaRef').value,
+          monto: Math.min(monto, saldoActual),
           obs: document.getElementById('observaciones').value,
           cliente: document.getElementById('nombreTxt').innerText
         };
 
-        google.script.run.withSuccessHandler(function(msg) {
-          document.getElementById('mensaje').innerHTML = `<div class="alert alert-success">${msg}</div>`;
-          document.getElementById('infoCliente').style.display = 'none';
-          document.getElementById('montoAbono').value = "";
-          aplicarFiltros();
-        }).registrarPago(datos);
+        setBloqueoCobranza(true);
+
+        google.script.run
+          .withSuccessHandler(function(msg) {
+            setBloqueoCobranza(false);
+            document.getElementById('mensaje').innerHTML = `<div class="alert alert-success">${msg}</div>`;
+            document.getElementById('infoCliente').style.display = 'none';
+            document.getElementById('montoAbono').value = "";
+            aplicarFiltros();
+          })
+          .withFailureHandler(function(err) {
+            setBloqueoCobranza(false);
+            alert("No se pudo registrar el abono: " + (err && err.message ? err.message : err));
+            aplicarFiltros();
+          })
+          .registrarPago(datos);
       }
 
       function procesarPagoCascada() {
-        let montoDisponible = parseFloat(document.getElementById('montoGlobal').value);
+        if (procesandoCobranza) return;
+
+        let montoDisponible = parseFloat((document.getElementById('montoGlobal').value || "").replace(",", "."));
         let destinoFondo = document.getElementById('destinoCascada').value;
         
         if (!montoDisponible || montoDisponible <= 0) {
-          return alert("Ingrese un monto global para distribuir.");
+          return alert("Ingrese un monto global válido mayor a $0.00 para distribuir.");
         }
 
         if (!datosFiltrados || datosFiltrados.length === 0) {
           return alert("Primero filtre las facturas a las que desea aplicar el pago.");
         }
 
-        if (!confirm(`¿Confirmas distribuir $${montoDisponible.toFixed(2)} en las facturas visibles?`)) return;
-
         let pagosAProcesar = [];
-        let temporalMonto = montoDisponible;
+        let temporalMonto = Math.round(montoDisponible * 100) / 100;
+        let deudaTotalDisponible = 0;
+        let clavesVistas = {};
 
         for (let i = 0; i < datosFiltrados.length; i++) {
-          if (temporalMonto <= 0) break;
-
           let factura = datosFiltrados[i];
-          let deudaActual = parseFloat(factura.saldo);
-          if (deudaActual <= 0) continue;
+          let estUpper = (factura.estatus || '').toString().toUpperCase();
+          let deudaActual = Math.round((parseFloat(factura.saldo) || 0) * 100) / 100;
+          if (estUpper === 'PAGADO' || estUpper === 'ANULADA' || deudaActual <= 0.005) continue;
 
-          let abonoParaEstaFactura = (temporalMonto >= deudaActual) ? deudaActual : temporalMonto;
-          temporalMonto -= abonoParaEstaFactura;
+          // Evitar cobrar dos veces una misma factura si hubiese un duplicado histórico sin abonos
+          let claveGemela = (factura.factura + "||" + (factura.cliente || "").toUpperCase().trim() + "||" + (parseFloat(factura.total) || deudaActual).toFixed(2));
+          if (clavesVistas[claveGemela] && (parseFloat(factura.abonado) || 0) <= 0.01) {
+            pagosAProcesar.push({
+              fila: factura.fila,
+              monto: deudaActual,
+              facturaNum: factura.factura,
+              cliente: factura.cliente,
+              obs: destinoFondo
+            });
+            continue;
+          }
+          clavesVistas[claveGemela] = true;
+          deudaTotalDisponible = Math.round((deudaTotalDisponible + deudaActual) * 100) / 100;
 
-          pagosAProcesar.push({
-            fila: factura.fila,
-            monto: abonoParaEstaFactura,
-            facturaNum: factura.factura,
-            cliente: factura.cliente,
-            obs: destinoFondo
-          });
+          if (temporalMonto > 0.004) {
+            let abonoParaEstaFactura = Math.min(temporalMonto, deudaActual);
+            temporalMonto = Math.max(0, Math.round((temporalMonto - abonoParaEstaFactura) * 100) / 100);
+
+            pagosAProcesar.push({
+              fila: factura.fila,
+              monto: abonoParaEstaFactura,
+              facturaNum: factura.factura,
+              cliente: factura.cliente,
+              obs: destinoFondo
+            });
+          }
         }
 
-        google.script.run.withSuccessHandler(function(msg) {
-          alert("¡Éxito! " + msg);
-          document.getElementById('montoGlobal').value = "";
-          aplicarFiltros();
-        }).procesarMultiplesPagos(pagosAProcesar);
+        if (deudaTotalDisponible <= 0.005 || pagosAProcesar.length === 0) {
+          return alert("No hay facturas con deuda pendiente en la vista actual.");
+        }
+
+        let montoEfectivoAplicar = Math.min(montoDisponible, deudaTotalDisponible);
+        let msgConfirm = (montoDisponible > deudaTotalDisponible + 0.01)
+          ? `El monto ingresado ($${montoDisponible.toFixed(2)}) supera la deuda pendiente en pantalla ($${deudaTotalDisponible.toFixed(2)}).\n\nSolo se aplicarán $${montoEfectivoAplicar.toFixed(2)} para liquidar las facturas sin generar sobre-abonos.\n¿Desea continuar?`
+          : `¿Confirma distribuir $${montoEfectivoAplicar.toFixed(2)} (${destinoFondo}) en las facturas pendientes visibles?`;
+
+        if (!confirm(msgConfirm)) return;
+
+        setBloqueoCobranza(true);
+
+        google.script.run
+          .withSuccessHandler(function(msg) {
+            setBloqueoCobranza(false);
+            alert("¡Éxito! " + msg);
+            document.getElementById('montoGlobal').value = "";
+            aplicarFiltros();
+          })
+          .withFailureHandler(function(err) {
+            setBloqueoCobranza(false);
+            alert("Error al procesar pago en cascada: " + (err && err.message ? err.message : err));
+            aplicarFiltros();
+          })
+          .procesarMultiplesPagos(pagosAProcesar);
       }
     </script>
   </body>
