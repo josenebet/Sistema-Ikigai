@@ -17,6 +17,7 @@ function onOpen() {  var ui = SpreadsheetApp.getUi();
       .addItem('🔎 Consulta Clientes', 'mostrarConsultaCliente')
       .addSeparator()
       .addItem('🔄 Reconciliar Cobranza y Ventas', 'reconciliarCobranzaYVentas')
+      .addItem('🔧 Reparar Fórmulas de Productos', 'repararFormulasProductos')
       .addToUi();
 
   // EJECUCIÓN AUTOMÁTICA AL ABRIR:
@@ -30,26 +31,49 @@ function onOpen() {  var ui = SpreadsheetApp.getUi();
 }
 
 function onEdit(e) {
-  var s = SpreadsheetApp.getActiveSheet();
+  if (!e || !e.range) return;
   var r = e.range;
-  
-  // 1. Configuración: Cambia "Hoja1" por el nombre de tu hoja
-  // y ajusta si quieres que solo funcione en una columna específica (ej. columna 1)
-  if (s.getName() == "Productos" && r.getColumn() == 7 && e.value != null && e.oldValue != null) {
-    
-    // Si el valor seleccionado ya estaba en la celda, lo elimina (opcional)
-    if (e.oldValue.indexOf(e.value) > -1) {
-      if (e.oldValue.indexOf(", " + e.value) > -1) {
-        r.setValue(e.oldValue.replace(", " + e.value, ""));
-      } else if (e.oldValue.indexOf(e.value + ", ") > -1) {
-        r.setValue(e.oldValue.replace(e.value + ", ", ""));
-      } else {
-        r.setValue(e.oldValue.replace(e.value, ""));
+  var s = r.getSheet();
+
+  // Multiselección de proveedores en Productos -> Columna H (8 = PROVEEDOR), excluyendo encabezado
+  if (
+    s.getName() === "Productos" &&
+    r.getColumn() === 8 &&
+    r.getRow() > 1 &&
+    r.getNumRows() === 1 &&
+    r.getNumColumns() === 1 &&
+    e.value !== undefined &&
+    e.value !== null &&
+    e.oldValue !== undefined &&
+    e.oldValue !== null
+  ) {
+    var nuevo = e.value.toString().trim();
+    if (!nuevo) return;
+
+    var anteriores = e.oldValue
+      .toString()
+      .split(",")
+      .map(function(p) { return p.trim(); })
+      .filter(function(p) { return p !== ""; });
+
+    var claveNuevo = normalizarClave_(nuevo);
+    var idxExistente = -1;
+    for (var i = 0; i < anteriores.length; i++) {
+      if (normalizarClave_(anteriores[i]) === claveNuevo) {
+        idxExistente = i;
+        break;
       }
-    } else {
-      // Agrega el nuevo valor a los anteriores separados por coma
-      r.setValue(e.oldValue + ", " + e.value);
     }
+
+    if (idxExistente > -1) {
+      // Si ya estaba en la lista, lo quita (toggle)
+      anteriores.splice(idxExistente, 1);
+    } else {
+      // Si no estaba, lo agrega
+      anteriores.push(nuevo);
+    }
+
+    r.setValue(anteriores.join(", "));
   }
 }
 function mostrarCierreCaja() {
@@ -1704,77 +1728,119 @@ function obtenerListaClientes() {
 
 /**
  * Obtiene todos los productos y genera el resumen para los KPIs
- * Mapeo actualizado:
- * A:CATEGORIA, B:DESCRIPCION, C:PRECIO UNIT, D:STOCK, E:COSTO UNIT, 
- * F:% GANANCIA, G:Bs, H:PROVEEDOR, I:MAXIMO, J:MINIMO
+ * Mapeo:
+ * A:CATEGORIA, B:DESCRIPCION, C:PRECIO UNIT, D:STOCK, E:COSTO UNIT,
+ * F:% GANANCIA, G:Bs, H:PROVEEDOR, I:MAXIMO, J:MINIMO, K:UNID
  */
 function obtenerDatosInventario() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const hoja = ss.getSheetByName("Productos");
-  
   if (!hoja) throw new Error("No se encontró la hoja 'Productos'");
-  
-  const datos = hoja.getDataRange().getValues();
+
+  const hojaSistema = ss.getSheetByName("Sistema");
+  const tasaDia = hojaSistema ? (parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1) : 1;
+
+  const rango = hoja.getDataRange();
+  const datos = rango.getValues();
+  const formulas = rango.getFormulas();
+
   const productos = [];
   const resumen = {
     criticos: 0,
+    negativos: 0,
     sobrestock: 0,
+    nuevos: 0,
+    sinFormula: 0,
     valorTotal: 0
   };
 
   // Empezamos en i=1 para saltar el encabezado
   for (let i = 1; i < datos.length; i++) {
     const fila = datos[i];
-    
-    // Mapeo ajustado a tu solicitud
+    const fFila = formulas[i] || [];
+    const descripcion = fila[1] ? fila[1].toString().trim() : "";
+    if (!descripcion) continue;
+
+    const categoria = fila[0] ? fila[0].toString().trim() : "SIN CATEGORÍA";
+    const precio = Math.round(parseMontoSeguro_(fila[2]) * 100) / 100;
+    const stock = Math.round(parseMontoSeguro_(fila[3]) * 10000) / 10000;
+    const costo = Math.round(parseMontoSeguro_(fila[4]) * 10000) / 10000;
+    const gananciaDec = parseMontoSeguro_(fila[5]);
+    const gananciaPct = Math.round((gananciaDec * 100) * 100) / 100;
+    const precioBs = Math.round(parseMontoSeguro_(fila[6]) * 100) / 100;
+    const proveedores = fila[7] ? fila[7].toString().trim() : "";
+    const max = parseMontoSeguro_(fila[8]);
+    const min = parseMontoSeguro_(fila[9]);
+    const unit = fila[10] ? fila[10].toString().trim() : "UNID";
+
+    const tieneFormulaC = Boolean(fFila[2] && fFila[2] !== "");
+    const tieneFormulaG = Boolean(fFila[6] && fFila[6] !== "");
+
     const p = {
-      categoria:   fila[0],             // A
-      descripcion: fila[1],             // B
-      precio:      parseFloat(fila[2])  || 0, // C: PRECIO UNIT
-      stock:       parseFloat(fila[3])  || 0, // D: STOCK
-      costo:       parseFloat(fila[4])  || 0, // E: COSTO UNIT
-      ganancia:    fila[5],             // F: % GANANCIA (opcional para mostrar)
-      precioBs:    fila[6],             // G: Bs (opcional para mostrar)
-      proveedores: fila[7] ? fila[7].toString() : "", // H: PROVEEDOR
-      max:         parseFloat(fila[8])  || 0, // I: MAXIMO
-      min:         parseFloat(fila[9])  || 0,  // J: MINIMO
-      unit:        fila[10] ? fila[10].toString() : "Und."
+      fila: i + 1,
+      categoria: categoria,
+      descripcion: descripcion,
+      precio: precio,
+      stock: stock,
+      costo: costo,
+      ganancia: gananciaDec,
+      gananciaPct: gananciaPct,
+      precioBs: precioBs,
+      proveedores: proveedores,
+      max: max,
+      min: min,
+      unit: unit,
+      tieneFormulaC: tieneFormulaC,
+      tieneFormulaG: tieneFormulaG
     };
 
-    // Cálculos para el Resumen (KPIs) basados en el nuevo mapeo
-    if (p.min > 0 && p.stock <= p.min) resumen.criticos++;
+    if (p.stock < 0) resumen.negativos++;
+    if ((p.min > 0 && p.stock <= p.min) || p.stock < 0) resumen.criticos++;
     if (p.max > 0 && p.stock >= p.max) resumen.sobrestock++;
-    
-    // Valorización del inventario (Stock x Costo Unitario)
-    resumen.valorTotal += (p.stock * p.costo);
+    if (normalizarClave_(p.categoria) === "NUEVO") resumen.nuevos++;
+    if (!tieneFormulaC || !tieneFormulaG) resumen.sinFormula++;
+
+    // Valorización sobre stock físico positivo para que stocks negativos por ajustar no resten valor
+    if (p.stock > 0 && p.costo > 0) {
+      resumen.valorTotal += (p.stock * p.costo);
+    }
 
     productos.push(p);
   }
 
-  return { productos: productos, resumen: resumen };
+  return {
+    productos: productos,
+    resumen: resumen,
+    tasaDia: tasaDia
+  };
 }
 
 /**
- * Obtiene las categorías de 'Productos' y los nombres de 'Nomb_Proveedores'
+ * Obtiene las categorías únicas de 'Productos' y todos los proveedores de 'Nomb_Proveedores' (desde A1)
  */
 function obtenerListasFiltros() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  
+
   // 1. Obtener Categorías Únicas de la hoja Productos (Columna A)
   const hojaProd = ss.getSheetByName("Productos");
   let categorias = [];
   if (hojaProd && hojaProd.getLastRow() > 1) {
-    const datosCat = hojaProd.getRange("A2:A" + hojaProd.getLastRow()).getValues();
-    categorias = [...new Set(datosCat.flat())].filter(c => c !== "").sort();
+    const datosCat = hojaProd.getRange(2, 1, hojaProd.getLastRow() - 1, 1).getValues();
+    const mapaCat = {};
+    datosCat.forEach(function(r) {
+      const c = r[0] ? r[0].toString().trim() : "";
+      const clave = normalizarClave_(c);
+      if (c && !mapaCat[clave]) {
+        mapaCat[clave] = c;
+      }
+    });
+    categorias = Object.keys(mapaCat).map(function(k) { return mapaCat[k]; }).sort(function(a, b) {
+      return a.localeCompare(b);
+    });
   }
 
-  // 2. Obtener Proveedores de la hoja Nomb_Proveedores (Columna A)
-  const hojaProv = ss.getSheetByName("Nomb_Proveedores");
-  let proveedores = [];
-  if (hojaProv && hojaProv.getLastRow() > 1) {
-    const datosProv = hojaProv.getRange("A2:A" + hojaProv.getLastRow()).getValues();
-    proveedores = [...new Set(datosProv.flat())].filter(p => p !== "").sort();
-  }
+  // 2. Obtener Proveedores usando obtenerListaProveedores() (incluye fila 1 "Aceite de coco" y elimina duplicados)
+  const proveedores = obtenerListaProveedores();
 
   return {
     categorias: categorias,
@@ -1787,36 +1853,264 @@ function obtenerListasFiltros() {
  */
 function mostrarGestionInventario() {
   const html = HtmlService.createHtmlOutputFromFile('GestionInventario')
-      .setWidth(1550)
-      .setHeight(850)
+      .setWidth(1350)
+      .setHeight(820)
       .setTitle('Gestión de Inventario Ikigai Foods');
   SpreadsheetApp.getUi().showModalDialog(html, ' ');
 }
 
 /**
- * Actualiza los datos de un producto en la hoja Productos
- */
-/**
- * Actualiza los datos de un producto en la hoja Productos
- * Mapeo: D(4): STOCK, E(5): COSTO UNIT, F(6): % GANANCIA
+ * Actualiza un producto en la hoja Productos preservando/restaurando fórmulas de precio en USD (Col C) y Bs (Col G).
+ * Recibe gananciaPct en escala 0..100 (ej. 40 -> guarda 0.40 en Col F).
  */
 function actualizarProductoServidor(datos) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const hoja = ss.getSheetByName("Productos");
-  const tableData = hoja.getDataRange().getValues();
-  
-  for (let i = 1; i < tableData.length; i++) {
-    if (tableData[i][1] === datos.descripcion) { // Columna B: Descripción
-      
-      // Actualizamos solo los campos permitidos
-      hoja.getRange(i + 1, 4).setValue(datos.stock);    // Columna D
-      hoja.getRange(i + 1, 5).setValue(datos.costo);    // Columna E
-      hoja.getRange(i + 1, 6).setValue(datos.ganancia); // Columna F
-      
-      return "Producto '" + datos.descripcion + "' actualizado. El precio se recalculará automáticamente.";
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    if (!datos || !datos.descripcion) {
+      throw new Error("Datos de producto incompletos.");
     }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const hoja = ss.getSheetByName("Productos");
+    if (!hoja) throw new Error("No se encontró la hoja 'Productos'.");
+
+    const hojaSistema = ss.getSheetByName("Sistema");
+    const tasaDia = hojaSistema ? (parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1) : 1;
+
+    const descBuscada = normalizarClave_(datos.descripcion);
+    let filaObjetivo = -1;
+
+    // Verificar primero la fila exacta enviada si coincide en descripción
+    if (datos.fila && datos.fila >= 2 && datos.fila <= hoja.getLastRow()) {
+      const descEnFila = hoja.getRange(datos.fila, 2).getValue();
+      if (normalizarClave_(descEnFila) === descBuscada) {
+        filaObjetivo = Number(datos.fila);
+      }
+    }
+
+    // Respaldo por búsqueda completa en Columna B
+    if (filaObjetivo === -1) {
+      const tableData = hoja.getRange(2, 2, Math.max(1, hoja.getLastRow() - 1), 1).getValues();
+      for (let i = 0; i < tableData.length; i++) {
+        if (normalizarClave_(tableData[i][0]) === descBuscada) {
+          filaObjetivo = i + 2;
+          break;
+        }
+      }
+    }
+
+    if (filaObjetivo === -1) {
+      throw new Error("No se encontró el producto '" + datos.descripcion + "' en la hoja Productos.");
+    }
+
+    const nuevaCategoria = (datos.categoria && datos.categoria.toString().trim() !== "")
+      ? datos.categoria.toString().trim().toUpperCase()
+      : "SIN CATEGORÍA";
+    const nuevoStock = Math.round(parseMontoSeguro_(datos.stock) * 10000) / 10000;
+    const nuevoCosto = Math.max(0, Math.round(parseMontoSeguro_(datos.costo) * 10000) / 10000);
+
+    // Convertir porcentaje humano (ej. 40%) a decimal de hoja (0.40)
+    let gananciaDec = 0;
+    if (datos.gananciaPct !== undefined && datos.gananciaPct !== null && datos.gananciaPct !== "") {
+      gananciaDec = Math.round((parseMontoSeguro_(datos.gananciaPct) / 100) * 1000000) / 1000000;
+    } else if (datos.ganancia !== undefined) {
+      gananciaDec = parseMontoSeguro_(datos.ganancia);
+    }
+
+    const tieneMax = datos.max !== undefined && datos.max !== null && datos.max !== "";
+    const tieneMin = datos.min !== undefined && datos.min !== null && datos.min !== "";
+    const nuevoMax = tieneMax ? Math.max(0, parseMontoSeguro_(datos.max)) : "";
+    const nuevoMin = tieneMin ? Math.max(0, parseMontoSeguro_(datos.min)) : "";
+
+    // 1. Actualizar Categoría (Col A), Stock/Costo/%Ganancia (Cols D..F) y Máx/Mín (Cols I..J)
+    hoja.getRange(filaObjetivo, 1).setValue(nuevaCategoria);
+    hoja.getRange(filaObjetivo, 4, 1, 3).setValues([[nuevoStock, nuevoCosto, gananciaDec]]);
+    hoja.getRange(filaObjetivo, 9, 1, 2).setValues([[nuevoMax, nuevoMin]]);
+
+    // 2. Asegurar fórmulas intactas en Col C (Precio USD) y Col G (Precio Bs)
+    const celdaC = hoja.getRange(filaObjetivo, 3);
+    const celdaG = hoja.getRange(filaObjetivo, 7);
+    if (nuevoCosto > 0 && celdaC.getFormula() === "") {
+      celdaC.setFormula("=E" + filaObjetivo + "*(1+F" + filaObjetivo + ")");
+    }
+    if (celdaG.getFormula() === "") {
+      celdaG.setFormula("=C" + filaObjetivo + "*Sistema!$B$2");
+    }
+
+    SpreadsheetApp.flush();
+
+    // Leer fila actualizada para devolver valores recalculados al instante sin recargar toda la tabla
+    const filaAct = hoja.getRange(filaObjetivo, 1, 1, 11).getValues()[0];
+    const formAct = hoja.getRange(filaObjetivo, 1, 1, 11).getFormulas()[0];
+
+    return {
+      mensaje: "✅ Producto '" + filaAct[1] + "' actualizado correctamente.",
+      producto: {
+        fila: filaObjetivo,
+        categoria: filaAct[0] ? filaAct[0].toString().trim() : nuevaCategoria,
+        descripcion: filaAct[1] ? filaAct[1].toString().trim() : datos.descripcion,
+        precio: Math.round(parseMontoSeguro_(filaAct[2]) * 100) / 100,
+        stock: Math.round(parseMontoSeguro_(filaAct[3]) * 10000) / 10000,
+        costo: Math.round(parseMontoSeguro_(filaAct[4]) * 10000) / 10000,
+        ganancia: parseMontoSeguro_(filaAct[5]),
+        gananciaPct: Math.round((parseMontoSeguro_(filaAct[5]) * 100) * 100) / 100,
+        precioBs: Math.round((parseMontoSeguro_(filaAct[6]) || (parseMontoSeguro_(filaAct[2]) * tasaDia)) * 100) / 100,
+        proveedores: filaAct[7] ? filaAct[7].toString().trim() : "",
+        max: parseMontoSeguro_(filaAct[8]),
+        min: parseMontoSeguro_(filaAct[9]),
+        unit: filaAct[10] ? filaAct[10].toString().trim() : "UNID",
+        tieneFormulaC: Boolean(formAct[2]),
+        tieneFormulaG: Boolean(formAct[6])
+      }
+    };
+  } finally {
+    lock.releaseLock();
   }
-  throw new Error("No se encontró el producto.");
+}
+
+/**
+ * Restaura en lote las fórmulas faltantes en la hoja Productos:
+ * - Columna G (Bs): =C{fila}*Sistema!$B$2 en todos los productos sin fórmula en Bs (~396 filas).
+ * - Columna C (Precio USD): =E{fila}*(1+F{fila}) en productos sin fórmula que tengan Costo > 0,
+ *   protegiendo aquellos con Costo = 0 y Precio > 0 para no bajar su precio de venta a $0.00.
+ * - Completa el encabezado A1 = "CATEGORIA" si está vacío.
+ */
+function repararFormulasProductos() {
+  const ui = SpreadsheetApp.getUi();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    ui.alert("Operación en curso", "Otro proceso está modificando el documento. Intente de nuevo en unos segundos.", ui.ButtonSet.OK);
+    return;
+  }
+
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const hoja = ss.getSheetByName("Productos");
+    if (!hoja || hoja.getLastRow() < 2) {
+      ui.alert("Aviso", "La hoja 'Productos' no existe o no contiene registros.", ui.ButtonSet.OK);
+      return;
+    }
+
+    const totalFilas = hoja.getLastRow();
+    const rangoDatos = hoja.getRange(1, 1, totalFilas, 11);
+    const valores = rangoDatos.getValues();
+    const formulas = rangoDatos.getFormulas();
+
+    let faltanColG = 0;
+    let faltanColCReparables = 0;
+    const omitidosCostoCero = [];
+    const cambiosPrecioC = [];
+
+    for (let i = 1; i < totalFilas; i++) {
+      const desc = valores[i][1] ? valores[i][1].toString().trim() : "";
+      if (!desc) continue;
+
+      const filaHoja = i + 1;
+      const formC = formulas[i][2];
+      const formG = formulas[i][6];
+      const precioActual = parseMontoSeguro_(valores[i][2]);
+      const costoActual = parseMontoSeguro_(valores[i][4]);
+      const margenActual = parseMontoSeguro_(valores[i][5]);
+
+      if (!formG) {
+        faltanColG++;
+      }
+
+      if (!formC) {
+        if (costoActual > 0) {
+          faltanColCReparables++;
+          const precioConFormula = Math.round((costoActual * (1 + margenActual)) * 100) / 100;
+          if (Math.abs(precioConFormula - precioActual) > 0.02) {
+            cambiosPrecioC.push(desc + " ($" + precioActual.toFixed(2) + " → $" + precioConFormula.toFixed(2) + ")");
+          }
+        } else if (precioActual > 0) {
+          omitidosCostoCero.push(desc + " (Precio actual $" + precioActual.toFixed(2) + ", Costo $0.00)");
+        }
+      }
+    }
+
+    const faltaEncabezadoA1 = !valores[0][0] || valores[0][0].toString().trim() === "";
+
+    if (faltanColG === 0 && faltanColCReparables === 0 && !faltaEncabezadoA1) {
+      let msgOk = "Todas las fórmulas reparables de precios en USD y Bs ya están activas.";
+      if (omitidosCostoCero.length > 0) {
+        msgOk += "\n\nNota: Se mantienen con precio manual " + omitidosCostoCero.length +
+          " producto(s) porque tienen Costo = $0.00:\n• " + omitidosCostoCero.join("\n• ");
+      }
+      ui.alert("✅ Fórmulas al día", msgOk, ui.ButtonSet.OK);
+      return;
+    }
+
+    let msgConfirm =
+      "Diagnóstico de la hoja Productos:\n\n" +
+      "• Productos sin fórmula de Bs en Columna G (=C*Sistema!$B$2): " + faltanColG + "\n" +
+      "• Productos sin fórmula de USD en Columna C (=E*(1+F)) con costo válido: " + faltanColCReparables + "\n";
+
+    if (cambiosPrecioC.length > 0) {
+      msgConfirm += "  (Ajustarán precio según Costo + % Ganancia: " + cambiosPrecioC.join(", ") + ")\n";
+    }
+    if (omitidosCostoCero.length > 0) {
+      msgConfirm += "• Productos protegidos (no se sobreescribirá su precio USD porque tienen Costo $0.00): " +
+        omitidosCostoCero.length + " (" + omitidosCostoCero.join("; ") + ")\n";
+    }
+    if (faltaEncabezadoA1) {
+      msgConfirm += "• Se completará el encabezado faltante A1 = 'CATEGORIA'.\n";
+    }
+    msgConfirm += "\n¿Desea restaurar estas fórmulas en lote ahora?";
+
+    const resp = ui.alert("🔧 Reparar Fórmulas de Productos", msgConfirm, ui.ButtonSet.YES_NO);
+    if (resp !== ui.Button.YES) return;
+
+    if (faltaEncabezadoA1) {
+      hoja.getRange(1, 1).setValue("CATEGORIA");
+    }
+
+    // 1. Restaurar Columna G en bloque usando una matriz combinada (fórmula o vacío si fila en blanco)
+    if (faltanColG > 0) {
+      const numFilasProd = totalFilas - 1;
+      const matrizFormulasG = [];
+      for (let i = 1; i < totalFilas; i++) {
+        const desc = valores[i][1] ? valores[i][1].toString().trim() : "";
+        const filaHoja = i + 1;
+        if (!desc) {
+          matrizFormulasG.push([formulas[i][6] || ""]);
+        } else if (formulas[i][6]) {
+          matrizFormulasG.push([formulas[i][6]]);
+        } else {
+          matrizFormulasG.push(["=C" + filaHoja + "*Sistema!$B$2"]);
+        }
+      }
+      hoja.getRange(2, 7, numFilasProd, 1).setFormulas(matrizFormulasG);
+    }
+
+    // 2. Restaurar Columna C puntualmente en las filas reparables (Costo > 0)
+    if (faltanColCReparables > 0) {
+      for (let i = 1; i < totalFilas; i++) {
+        const desc = valores[i][1] ? valores[i][1].toString().trim() : "";
+        if (!desc) continue;
+        if (!formulas[i][2] && parseMontoSeguro_(valores[i][4]) > 0) {
+          const filaHoja = i + 1;
+          hoja.getRange(filaHoja, 3).setFormula("=E" + filaHoja + "*(1+F" + filaHoja + ")");
+        }
+      }
+    }
+
+    SpreadsheetApp.flush();
+
+    let msgExito =
+      "• Fórmulas de Bs restauradas (Col G): " + faltanColG + "\n" +
+      "• Fórmulas de USD restauradas (Col C): " + faltanColCReparables;
+    if (omitidosCostoCero.length > 0) {
+      msgExito += "\n\nProductos con Costo $0.00 conservados con su precio actual (asígneles costo en Gestión de Inventario para activar su fórmula USD):\n• " +
+        omitidosCostoCero.join("\n• ");
+    }
+
+    ui.alert("✅ Fórmulas Restauradas", msgExito, ui.ButtonSet.OK);
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**
