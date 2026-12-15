@@ -3,58 +3,109 @@
   <head>
     <base target="_top">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
-    <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;700&family=Open+Sans:wght@400;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@500;700&family=Open+Sans:wght@400;600;700&display=swap" rel="stylesheet">
     <style>
       :root {
         --ikigai-brown: #5C230E;
         --ikigai-gold: #D49E24;
         --ikigai-bg: #F9F9F9;
       }
-      body { font-family: 'Open Sans', sans-serif; padding: 20px; background: var(--ikigai-bg); color: #333;}
-      .card { background: white; padding: 30px; border-radius: 15px; box-shadow: 0 10px 30px rgba(92, 35, 14, 0.1); max-width: 500px; margin: auto; border-top: 6px solid var(--ikigai-brown);}
-      .brand-header { text-align: center; margin-bottom: 25px;}
-      .brand-header h2 { color: var(--ikigai-brown); margin: 0; font-family: 'Quicksand', sans-serif; font-weight: 700; text-transform: uppercase; letter-spacing: 2px;}
-      .datetime-display { text-align: center; background: #fdf2f0; padding: 10px; border-radius: 8px; margin-bottom: 25px; color: var(--ikigai-brown); font-weight: 600; border: 1px solid #eee;}
-      .input-group { margin-bottom: 20px; position: relative; }
-      .input-group label { display: block; margin-bottom: 8px; font-weight: 600; color: #555; font-size: 0.9em;}
-      .input-group i { position: absolute; left: 15px; top: 38px; color: var(--ikigai-gold);}
-      /* CAMBIO: Estilo para el input de fecha */
+      * { box-sizing: border-box; }
+      body { font-family: 'Open Sans', sans-serif; padding: 16px; background: var(--ikigai-bg); color: #333; margin: 0; }
+      .card { background: white; padding: 24px 26px; border-radius: 15px; box-shadow: 0 10px 30px rgba(92, 35, 14, 0.1); max-width: 500px; margin: auto; border-top: 6px solid var(--ikigai-brown); }
+      .brand-header { text-align: center; margin-bottom: 14px; }
+      .brand-header h2 { color: var(--ikigai-brown); margin: 0; font-family: 'Quicksand', sans-serif; font-weight: 700; text-transform: uppercase; letter-spacing: 2px; font-size: 1.35rem; }
+      .datetime-display { text-align: center; background: #fdf2f0; padding: 8px 10px; border-radius: 8px; margin-bottom: 16px; color: var(--ikigai-brown); font-weight: 600; font-size: 0.88rem; border: 1px solid #eee; }
+      .row-2 { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 12px; }
+      .input-group { margin-bottom: 13px; position: relative; }
+      .input-group label { display: block; margin-bottom: 6px; font-weight: 600; color: #555; font-size: 0.85em; }
+      .input-group label i { color: var(--ikigai-gold); margin-right: 5px; }
       input[type="number"], input[type="date"] {
-        width: 100%; padding: 12px 12px 12px 40px; border: 2px solid #eee; border-radius: 8px; font-size: 16px; transition: all 0.3s; box-sizing: border-box;
+        width: 100%; padding: 10px 12px; border: 2px solid #eee; border-radius: 8px; font-size: 15px; transition: all 0.25s;
       }
-      input:focus { border-color: var(--ikigai-gold); outline: none; box-shadow: 0 0 8px rgba(212, 158, 36, 0.2);}
-      .btn-save { width: 100%; background: var(--ikigai-brown); color: white; border: none; padding: 15px; border-radius: 8px; font-size: 16px; font-weight: 700; cursor: pointer; transition: all 0.3s; margin-top: 10px;}
-      .btn-save:hover { background: #451a0a; transform: translateY(-2px); box-shadow: 0 5px 15px rgba(92, 35, 14, 0.3);}
-      .loading { opacity: 0.7; pointer-events: none; }
+      input:focus { border-color: var(--ikigai-gold); outline: none; box-shadow: 0 0 8px rgba(212, 158, 36, 0.2); }
+      .resumen-cierre {
+        background: #fff8ec;
+        border: 1.5px solid var(--ikigai-gold);
+        border-radius: 10px;
+        padding: 12px 15px;
+        margin-top: 6px;
+        margin-bottom: 14px;
+      }
+      .resumen-linea {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.85rem;
+        color: #666;
+        margin-bottom: 5px;
+      }
+      .resumen-total {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        border-top: 1px dashed #e2c992;
+        padding-top: 7px;
+        font-family: 'Quicksand', sans-serif;
+        font-weight: 700;
+        color: var(--ikigai-brown);
+      }
+      .resumen-total .monto-usd { font-size: 1.35rem; }
+      .btn-save { width: 100%; background: var(--ikigai-brown); color: white; border: none; padding: 14px; border-radius: 8px; font-size: 15px; font-weight: 700; font-family: 'Quicksand', sans-serif; cursor: pointer; transition: all 0.25s; }
+      .btn-save:hover:not(:disabled) { background: #451a0a; transform: translateY(-1px); box-shadow: 0 5px 15px rgba(92, 35, 14, 0.25); }
+      .btn-save:disabled { opacity: 0.65; cursor: not-allowed; }
     </style>
   </head>
   <body>
+    <input type="hidden" id="tasaSistema" value="<?= tasaDia ?>">
+
     <div class="card">
       <div class="brand-header">
         <h2>Ikigai Foods</h2>
-        <p style="color: #888; font-size: 0.9em;">Cierre de Caja Diario</p>
+        <p style="color: #888; font-size: 0.88em; margin: 3px 0 0 0;">Cierre de Caja Diario</p>
       </div>
 
       <div class="datetime-display" id="reloj">Cargando...</div>
 
-      <div class="input-group">
-        <label><i class="far fa-calendar-alt"></i> Fecha del Cierre</label>
-        <input type="date" id="fechaCierre" required>
-      </div>
-
-      <div class="input-group">
-        <label><i class="fas fa-money-bill-wave"></i> Efectivo en Bolívares (Bs)</label>
-        <input type="number" id="efectivoBs" placeholder="0.00" step="0.01">
+      <div class="row-2">
+        <div class="input-group">
+          <label><i class="far fa-calendar-alt"></i> Fecha del Cierre</label>
+          <input type="date" id="fechaCierre" required>
+        </div>
+        <div class="input-group">
+          <label><i class="fas fa-coins"></i> Tasa del Día (Bs/$)</label>
+          <input type="number" id="tasaCierre" min="0.01" step="0.01" oninput="recalcularTotales()" required>
+        </div>
       </div>
 
       <div class="input-group">
         <label><i class="fas fa-dollar-sign"></i> Efectivo en Dólares ($)</label>
-        <input type="number" id="efectivoUsd" placeholder="0.00" step="0.01">
+        <input type="number" id="efectivoUsd" placeholder="0.00" min="0" step="0.01" oninput="recalcularTotales()">
+      </div>
+
+      <div class="input-group">
+        <label><i class="fas fa-money-bill-wave"></i> Efectivo en Bolívares (Bs)</label>
+        <input type="number" id="efectivoBs" placeholder="0.00" min="0" step="0.01" oninput="recalcularTotales()">
       </div>
 
       <div class="input-group">
         <label><i class="fas fa-credit-card"></i> Ventas Punto de Venta (Bs)</label>
-        <input type="number" id="puntoBs" placeholder="0.00" step="0.01">
+        <input type="number" id="puntoBs" placeholder="0.00" min="0" step="0.01" oninput="recalcularTotales()">
+      </div>
+
+      <div class="input-group">
+        <label><i class="fas fa-mobile-alt"></i> Pago Móvil / Transferencias (Bs)</label>
+        <input type="number" id="pagoMovilBs" placeholder="0.00" min="0" step="0.01" oninput="recalcularTotales()">
+      </div>
+
+      <div class="resumen-cierre">
+        <div class="resumen-linea">
+          <span>Subtotal en Bs (Efec. + Punto + PM):</span>
+          <strong id="subTotalBsTxt">Bs. 0,00 ($0.00)</strong>
+        </div>
+        <div class="resumen-total">
+          <span>TOTAL COMBINADO ($):</span>
+          <span class="monto-usd" id="totalCombinadoTxt">$0.00</span>
+        </div>
       </div>
 
       <button class="btn-save" id="btnGuardar" onclick="guardarCierre()">
@@ -63,61 +114,105 @@
     </div>
 
     <script>
+      let guardandoCierre = false;
+
+      function parseNum(val) {
+        if (val === null || val === undefined || val === "") return 0;
+        const n = parseFloat(val.toString().replace(",", "."));
+        return isNaN(n) ? 0 : n;
+      }
+
+      function obtenerFechaLocalISO(d) {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      }
+
+      function inicializarFormulario() {
+        const ahora = new Date();
+        document.getElementById('fechaCierre').value = obtenerFechaLocalISO(ahora);
+        const tasaInicial = parseNum(document.getElementById('tasaSistema').value) || 1;
+        document.getElementById('tasaCierre').value = tasaInicial;
+        actualizarReloj();
+        recalcularTotales();
+      }
+
       function actualizarReloj() {
         const ahora = new Date();
-        
-        // NUEVO: Asignar fecha actual por defecto si el campo está vacío
-        const fechaInput = document.getElementById('fechaCierre');
-        if(!fechaInput.value) {
-           fechaInput.value = ahora.toISOString().split('T')[0];
-        }
-
         const opciones = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
         const fechaTexto = ahora.toLocaleDateString('es-ES', opciones);
         const horaTexto = ahora.toLocaleTimeString('es-ES');
         document.getElementById('reloj').innerText = fechaTexto + " | " + horaTexto;
       }
-      
+
+      function recalcularTotales() {
+        const tasa = parseNum(document.getElementById('tasaCierre').value) || 1;
+        const usd = Math.max(0, parseNum(document.getElementById('efectivoUsd').value));
+        const bs = Math.max(0, parseNum(document.getElementById('efectivoBs').value));
+        const punto = Math.max(0, parseNum(document.getElementById('puntoBs').value));
+        const pm = Math.max(0, parseNum(document.getElementById('pagoMovilBs').value));
+
+        const sumaBs = bs + punto + pm;
+        const eqUsdDeBs = tasa > 0 ? (sumaBs / tasa) : 0;
+        const totalUsd = usd + eqUsdDeBs;
+
+        document.getElementById('subTotalBsTxt').innerText =
+          "Bs. " + sumaBs.toLocaleString('es-VE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) +
+          " ($" + eqUsdDeBs.toFixed(2) + ")";
+        document.getElementById('totalCombinadoTxt').innerText = "$" + totalUsd.toFixed(2);
+      }
+
       setInterval(actualizarReloj, 1000);
-      actualizarReloj();
+      inicializarFormulario();
 
       function guardarCierre() {
+        if (guardandoCierre) return;
+
         const btn = document.getElementById('btnGuardar');
-        
-        // CAMBIO: Captura de la fecha seleccionada
         const fechaSeleccionada = document.getElementById('fechaCierre').value;
-        
+        const tasa = parseNum(document.getElementById('tasaCierre').value);
+
         if (!fechaSeleccionada) {
-          alert("Por favor, seleccione una fecha para el cierre.");
-          return;
+          return alert("Por favor, seleccione una fecha para el cierre.");
+        }
+        if (!tasa || tasa <= 0) {
+          return alert("Ingrese una tasa del día válida mayor a cero.");
         }
 
         const montos = {
           fechaManual: fechaSeleccionada,
-          bs: parseFloat(document.getElementById('efectivoBs').value) || 0,
-          usd: parseFloat(document.getElementById('efectivoUsd').value) || 0,
-          punto: parseFloat(document.getElementById('puntoBs').value) || 0
+          tasa: tasa,
+          bs: Math.max(0, parseNum(document.getElementById('efectivoBs').value)),
+          usd: Math.max(0, parseNum(document.getElementById('efectivoUsd').value)),
+          punto: Math.max(0, parseNum(document.getElementById('puntoBs').value)),
+          pagoMovil: Math.max(0, parseNum(document.getElementById('pagoMovilBs').value))
         };
 
-        if (montos.bs === 0 && montos.usd === 0 && montos.punto === 0) {
-          alert("Por favor, ingrese al menos un monto.");
+        if (montos.bs === 0 && montos.usd === 0 && montos.punto === 0 && montos.pagoMovil === 0) {
+          return alert("Por favor, ingrese al menos un monto mayor a cero.");
+        }
+
+        const totalUsdEst = montos.usd + ((montos.bs + montos.punto + montos.pagoMovil) / montos.tasa);
+        if (!confirm(`¿Confirma guardar el cierre de caja del ${fechaSeleccionada}?\n\nTotal Combinado Estimado: $${totalUsdEst.toFixed(2)} (Tasa: ${montos.tasa} Bs/$)`)) {
           return;
         }
 
-        if(!confirm("¿Está seguro de cerrar la caja para la fecha " + fechaSeleccionada + "?")) return;
-
-        btn.classList.add('loading');
+        guardandoCierre = true;
+        btn.disabled = true;
         btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando...';
 
         google.script.run
-          .withSuccessHandler(function(response) {
-            alert("✅ Cierre guardado exitosamente");
+          .withSuccessHandler(function() {
+            guardandoCierre = false;
+            alert("✅ Cierre de caja guardado exitosamente.");
             google.script.host.close();
           })
           .withFailureHandler(function(err) {
-            alert("❌ Error: " + err);
-            btn.classList.remove('loading');
+            guardandoCierre = false;
+            btn.disabled = false;
             btn.innerHTML = '<i class="fas fa-lock"></i> Guardar Cierre de Caja';
+            alert("❌ Error: " + (err && err.message ? err.message : err));
           })
           .registrarCierreCaja(montos);
       }

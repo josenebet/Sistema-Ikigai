@@ -16,10 +16,10 @@
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
   <style>
-    :root { 
-      --ikigai-brown: #5C230E; 
-      --ikigai-gold: #D49E24; 
-      --ikigai-bg: #F9F9F9; 
+    :root {
+      --ikigai-brown: #5C230E;
+      --ikigai-gold: #D49E24;
+      --ikigai-bg: #F9F9F9;
     }
 
     body {
@@ -38,7 +38,7 @@
       box-shadow: 0 4px 12px rgba(92, 35, 14, 0.08);
       background-color: #ffffff;
       max-width: 650px;
-      margin: 20px auto;
+      margin: 14px auto;
     }
 
     .card-header-ikigai {
@@ -46,18 +46,27 @@
       color: #ffffff;
       border-top-left-radius: 9px;
       border-top-right-radius: 9px;
-      padding: 15px 20px;
+      padding: 14px 20px;
     }
 
     .form-label {
       font-weight: 600;
       color: var(--ikigai-brown);
-      font-size: 0.95rem;
+      font-size: 0.92rem;
     }
 
     .form-control:focus, .form-select:focus {
       border-color: var(--ikigai-gold);
       box-shadow: 0 0 0 0.25rem rgba(212, 158, 36, 0.25);
+    }
+
+    .conversion-box {
+      background: #fff8ec;
+      border: 1px solid #ead7c5;
+      border-radius: 8px;
+      padding: 9px 13px;
+      font-size: 0.88rem;
+      color: #4a2511;
     }
 
     .btn-ikigai {
@@ -70,7 +79,7 @@
       transition: all 0.3s ease;
     }
 
-    .btn-ikigai:hover {
+    .btn-ikigai:hover:not(:disabled) {
       background-color: var(--ikigai-gold);
       border-color: var(--ikigai-gold);
       color: #ffffff;
@@ -93,66 +102,89 @@
 </head>
 <body>
 
-  <div class="container py-3">
+  <input type="hidden" id="tasaSistema" value="<?= tasaDia ?>">
+
+  <div class="container py-2">
     <div class="card card-ikigai">
       <div class="card-header-ikigai d-flex align-items-center justify-content-between">
         <h4 class="mb-0"><i class="fa-solid fa-receipt me-2"></i> Registro de Gastos</h4>
-        <span class="badge bg-light text-dark"><i class="fa-solid fa-store me-1"></i> Ikigai</span>
+        <span class="badge bg-warning text-dark"><i class="fa-solid fa-coins me-1"></i> Tasa: <span id="badgeTasa"><?= tasaDia ?></span> Bs/$</span>
       </div>
 
       <div class="card-body p-4">
         <form id="formGasto" onsubmit="guardarGasto(event)">
-          
-          <!-- FECHA -->
-          <div class="mb-3">
-            <label for="fecha" class="form-label"><i class="fa-regular fa-calendar-days me-1"></i> Fecha</label>
-            <input type="date" class="form-control" id="fecha" required>
+
+          <div class="row g-3 mb-3">
+            <!-- FECHA -->
+            <div class="col-md-6">
+              <label for="fecha" class="form-label"><i class="fa-regular fa-calendar-days me-1"></i> Fecha</label>
+              <input type="date" class="form-control" id="fecha" required>
+            </div>
+
+            <!-- TIPO DE GASTO -->
+            <div class="col-md-6">
+              <label for="tipoGasto" class="form-label"><i class="fa-solid fa-tags me-1"></i> Tipo de Gasto</label>
+              <select class="form-select" id="tipoGasto" required>
+                <option value="" selected disabled>Seleccione una opción...</option>
+                <option value="ALQUILER">ALQUILER</option>
+                <option value="ASEO">ASEO</option>
+                <option value="LUZ">LUZ</option>
+                <option value="AGUA">AGUA</option>
+                <option value="AGUA POTABLE">AGUA POTABLE</option>
+                <option value="HACIENDA">HACIENDA</option>
+                <option value="REPARACIONES">REPARACIONES</option>
+                <option value="OTROS">OTROS</option>
+              </select>
+            </div>
           </div>
 
-          <!-- TIPO DE GASTO -->
-          <div class="mb-3">
-            <label for="tipoGasto" class="form-label"><i class="fa-solid fa-tags me-1"></i> Tipo de Gasto</label>
-            <select class="form-select" id="tipoGasto" required>
-              <option value="" selected disabled>Seleccione una opción...</option>
-              <option value="ALQUILER">ALQUILER</option>
-              <option value="ASEO">ASEO</option>
-              <option value="LUZ">LUZ</option>
-              <option value="AGUA">AGUA</option>
-              <option value="AGUA POTABLE">AGUA POTABLE</option>
-              <option value="HACIENDA">HACIENDA</option>
-              <option value="REPARACIONES">REPARACIONES</option>
-              <option value="OTROS">OTROS</option>
-            </select>
+          <!-- MONEDA + MONTO + TASA -->
+          <div class="row g-3 mb-2">
+            <div class="col-md-4">
+              <label for="moneda" class="form-label"><i class="fa-solid fa-money-bill-transfer me-1"></i> Moneda del Monto</label>
+              <select class="form-select" id="moneda" onchange="actualizarConversion()">
+                <option value="USD">Dólares ($ USD)</option>
+                <option value="BS">Bolívares (Bs)</option>
+              </select>
+            </div>
+
+            <div class="col-md-4">
+              <label for="monto" class="form-label" id="lblMonto"><i class="fa-solid fa-dollar-sign me-1"></i> Monto ($ USD)</label>
+              <input type="number" step="0.01" min="0.01" class="form-control" id="monto" placeholder="0.00" oninput="actualizarConversion()" required>
+            </div>
+
+            <div class="col-md-4">
+              <label for="tasaGasto" class="form-label"><i class="fa-solid fa-scale-balanced me-1"></i> Tasa (Bs/$)</label>
+              <input type="number" step="0.01" min="0.01" class="form-control" id="tasaGasto" oninput="actualizarConversion()" required>
+            </div>
           </div>
 
-          <!-- MONTO ($) -->
-          <div class="mb-3">
-            <label for="monto" class="form-label"><i class="fa-solid fa-dollar-sign me-1"></i> Monto ($)</label>
-            <input type="number" step="0.01" min="0.01" class="form-control" id="monto" placeholder="0.00" required>
+          <div class="conversion-box mb-3" id="boxConversion">
+            Ingrese el monto para calcular su registro en <strong>MONTO ($)</strong>.
           </div>
 
           <!-- TIPO DE PAGO -->
           <div class="mb-3">
-            <label for="tipoPago" class="form-label"><i class="fa-solid fa-credit-card me-1"></i> Tipo de Pago</label>
+            <label for="tipoPago" class="form-label"><i class="fa-solid fa-credit-card me-1"></i> Origen / Tipo de Pago</label>
             <select class="form-select" id="tipoPago" required>
               <option value="" selected disabled>Seleccione una opción...</option>
-              <option value="TRANSFERENCIA">TRANSFERENCIA</option>
-              <option value="PAGO MOVIL">PAGO MOVIL</option>
-              <option value="EFECTIVO Bs">EFECTIVO Bs</option>
-              <option value="EFECTIVO $">EFECTIVO $</option>
-              <option value="PUNTO DE VENTA">PUNTO DE VENTA</option>
+              <option value="TRANSFERENCIA">TRANSFERENCIA (Banco)</option>
+              <option value="PAGO MOVIL">PAGO MOVIL (Banco)</option>
+              <option value="PUNTO DE VENTA">PUNTO DE VENTA (Banco)</option>
+              <option value="EFECTIVO Bs">EFECTIVO Bs (Caja Bolívares)</option>
+              <option value="EFECTIVO $">EFECTIVO $ (Caja Dólares)</option>
             </select>
           </div>
 
           <!-- OBSERVACIONES -->
           <div class="mb-4">
             <label for="observaciones" class="form-label"><i class="fa-regular fa-comment-dots me-1"></i> Observaciones</label>
-            <textarea class="form-control" id="observaciones" rows="3" placeholder="Detalles opcionales sobre el gasto..."></textarea>
+            <textarea class="form-control" id="observaciones" rows="2" placeholder="Detalles opcionales sobre el gasto..."></textarea>
           </div>
 
           <!-- BOTONES -->
           <div class="d-flex justify-content-end gap-2">
-            <button type="button" class="btn btn-secondary-ikigai" onclick="limpiarFormulario()">
+            <button type="button" class="btn btn-secondary-ikigai" id="btnLimpiar" onclick="limpiarFormulario()">
               <i class="fa-solid fa-broom me-1"></i> Limpiar
             </button>
             <button type="submit" class="btn btn-ikigai" id="btnGuardar">
@@ -166,39 +198,114 @@
   </div>
 
   <script>
-    // Asignar la fecha actual por defecto al cargar el formulario
+    function obtenerFechaLocalISO() {
+      const hoy = new Date();
+      const y = hoy.getFullYear();
+      const m = String(hoy.getMonth() + 1).padStart(2, '0');
+      const d = String(hoy.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function obtenerTasaInicial() {
+      const raw = document.getElementById("tasaSistema").value || "1";
+      const n = parseFloat(raw.toString().replace(",", "."));
+      return (!isNaN(n) && n > 0) ? n : 1;
+    }
+
     document.addEventListener("DOMContentLoaded", () => {
-      const hoy = new Date().toISOString().split('T')[0];
-      document.getElementById("fecha").value = hoy;
+      document.getElementById("fecha").value = obtenerFechaLocalISO();
+      document.getElementById("tasaGasto").value = obtenerTasaInicial();
+      actualizarConversion();
     });
 
     function limpiarFormulario() {
       document.getElementById("formGasto").reset();
-      const hoy = new Date().toISOString().split('T')[0];
-      document.getElementById("fecha").value = hoy;
+      document.getElementById("fecha").value = obtenerFechaLocalISO();
+      document.getElementById("moneda").value = "USD";
+      document.getElementById("tasaGasto").value = obtenerTasaInicial();
+      actualizarConversion();
     }
 
-    function guardarGasto(event) {
+    function actualizarConversion() {
+      const moneda = document.getElementById("moneda").value;
+      const monto = parseFloat((document.getElementById("monto").value || "").replace(",", ".")) || 0;
+      const tasa = parseFloat((document.getElementById("tasaGasto").value || "").replace(",", ".")) || 1;
+      const lbl = document.getElementById("lblMonto");
+      const box = document.getElementById("boxConversion");
+
+      if (moneda === "BS") {
+        lbl.innerHTML = '<i class="fa-solid fa-coins me-1"></i> Monto (Bs)';
+        const eqUsd = tasa > 0 ? (monto / tasa) : 0;
+        box.innerHTML = `Se guardará en hoja <strong>Gastos (MONTO $)</strong>: <strong style="color:#5C230E; font-size:1rem;">$${eqUsd.toFixed(2)} USD</strong> ` +
+          `<span class="text-muted">(Bs. ${monto.toLocaleString('es-VE', {minimumFractionDigits: 2, maximumFractionDigits: 2})} ÷ ${tasa.toFixed(2)})</span>`;
+      } else {
+        lbl.innerHTML = '<i class="fa-solid fa-dollar-sign me-1"></i> Monto ($ USD)';
+        const eqBs = monto * tasa;
+        box.innerHTML = `Se guardará en hoja <strong>Gastos (MONTO $)</strong>: <strong style="color:#5C230E; font-size:1rem;">$${monto.toFixed(2)} USD</strong> ` +
+          `<span class="text-muted">(Equiv. Bs. ${eqBs.toLocaleString('es-VE', {minimumFractionDigits: 2, maximumFractionDigits: 2})})</span>`;
+      }
+    }
+
+    async function guardarGasto(event) {
       event.preventDefault();
 
+      const moneda = document.getElementById("moneda").value;
+      const montoIngresado = parseFloat((document.getElementById("monto").value || "").replace(",", "."));
+      const tasaAplicada = parseFloat((document.getElementById("tasaGasto").value || "").replace(",", "."));
+      const tipoPago = document.getElementById("tipoPago").value;
+
+      if (!montoIngresado || montoIngresado <= 0) {
+        Swal.fire({ icon: 'warning', title: 'Monto inválido', text: 'Ingrese un monto mayor a cero.', confirmButtonColor: '#5C230E' });
+        return;
+      }
+      if (moneda === "BS" && (!tasaAplicada || tasaAplicada <= 0)) {
+        Swal.fire({ icon: 'warning', title: 'Tasa inválida', text: 'Ingrese una tasa mayor a cero para convertir de Bolívares a USD.', confirmButtonColor: '#5C230E' });
+        return;
+      }
+
+      // Alerta preventiva si dejó Moneda = USD en un pago en Bs con un número muy alto (ej. 1200 Bs de agua)
+      if (moneda === "USD" && tipoPago !== "EFECTIVO $" && montoIngresado >= 500) {
+        const confirmacion = await Swal.fire({
+          icon: 'question',
+          title: '¿El monto está en Dólares ($)?',
+          html: `Ingresó <strong>$${montoIngresado.toFixed(2)} USD</strong> pagados por <strong>${tipoPago}</strong>.<br><br>Si el monto real era en Bolívares (Bs. ${montoIngresado.toLocaleString('es-VE')}), elija <em>"Cambiar a Bolívares"</em>.`,
+          showCancelButton: true,
+          confirmButtonText: 'Sí, son Dólares ($)',
+          cancelButtonText: 'Cambiar a Bolívares (Bs)',
+          confirmButtonColor: '#5C230E',
+          cancelButtonColor: '#D49E24'
+        });
+
+        if (!confirmacion.isConfirmed) {
+          document.getElementById("moneda").value = "BS";
+          actualizarConversion();
+          return;
+        }
+      }
+
       const btnGuardar = document.getElementById("btnGuardar");
+      const btnLimpiar = document.getElementById("btnLimpiar");
       btnGuardar.disabled = true;
+      btnLimpiar.disabled = true;
       btnGuardar.innerHTML = `<i class="fa-solid fa-spinner fa-spin me-1"></i> Registrando...`;
 
       const datosGasto = {
         fecha: document.getElementById("fecha").value,
         tipoGasto: document.getElementById("tipoGasto").value,
-        monto: parseFloat(document.getElementById("monto").value),
-        tipoPago: document.getElementById("tipoPago").value,
+        moneda: moneda,
+        monto: montoIngresado,
+        tasa: tasaAplicada,
+        tipoPago: tipoPago,
         observaciones: document.getElementById("observaciones").value.trim()
       };
 
       google.script.run
         .withSuccessHandler((respuesta) => {
           btnGuardar.disabled = false;
+          btnLimpiar.disabled = false;
           btnGuardar.innerHTML = `<i class="fa-solid fa-floppy-disk me-1"></i> Registrar Gasto`;
 
-          if (respuesta.exito) {
+          if (respuesta && respuesta.exito) {
             Swal.fire({
               icon: 'success',
               title: '¡Gasto Registrado!',
@@ -210,13 +317,14 @@
             Swal.fire({
               icon: 'error',
               title: 'Error',
-              text: respuesta.mensaje,
+              text: (respuesta && respuesta.mensaje) ? respuesta.mensaje : 'No se pudo guardar el gasto.',
               confirmButtonColor: '#5C230E'
             });
           }
         })
         .withFailureHandler((error) => {
           btnGuardar.disabled = false;
+          btnLimpiar.disabled = false;
           btnGuardar.innerHTML = `<i class="fa-solid fa-floppy-disk me-1"></i> Registrar Gasto`;
           Swal.fire({
             icon: 'error',

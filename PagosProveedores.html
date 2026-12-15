@@ -124,8 +124,99 @@
       font-size: 11px;
       transition: 0.3s;
     }
-    .btn-pago:hover { background: #b3861e; transform: translateY(-1px); }
+    .btn-pago:hover:not(:disabled) { background: #b3861e; transform: translateY(-1px); }
+    .btn-pago:disabled { opacity: 0.6; cursor: not-allowed; }
     .check-done { color: var(--pagada); font-size: 1.2rem; }
+
+    /* Resumen superior */
+    .summary-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .summary-box {
+      background: #fffcf8;
+      border: 1px solid #ead7c5;
+      border-left: 4px solid var(--ikigai-brown);
+      border-radius: 10px;
+      padding: 12px 16px;
+    }
+    .summary-box.venc { border-left-color: var(--vencida); }
+    .summary-box .s-lbl {
+      font-family: 'Quicksand', sans-serif;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #777;
+    }
+    .summary-box .s-val {
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--ikigai-brown);
+      margin-top: 3px;
+    }
+    .summary-box.venc .s-val { color: var(--vencida); }
+
+    /* Modal propio con Origen de Fondo */
+    .modal-overlay {
+      display: none;
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.5);
+      z-index: 999;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-card {
+      background: white;
+      width: 410px;
+      max-width: 93%;
+      border-radius: 14px;
+      padding: 22px 24px;
+      border-top: 5px solid var(--ikigai-brown);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
+    }
+    .modal-card h3 {
+      margin: 0 0 6px 0;
+      font-family: 'Quicksand', sans-serif;
+      color: var(--ikigai-brown);
+      font-size: 18px;
+    }
+    .modal-field { margin-bottom: 13px; display: flex; flex-direction: column; }
+    .modal-field label {
+      font-family: 'Quicksand', sans-serif;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ikigai-brown);
+      text-transform: uppercase;
+      margin-bottom: 5px;
+    }
+    .btn-total-pill {
+      background: #fff8ec;
+      color: var(--ikigai-brown);
+      border: 1px solid var(--ikigai-gold);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-total-pill:hover { background: #fdf0d5; }
+    .modal-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .modal-actions button {
+      padding: 10px;
+      border-radius: 8px;
+      border: none;
+      font-family: 'Quicksand', sans-serif;
+      font-weight: 700;
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -136,6 +227,21 @@
     <h2>Pagos a Proveedores</h2>
   </div>
   
+  <div class="summary-strip">
+    <div class="summary-box">
+      <div class="s-lbl">Deuda Total Visible</div>
+      <div class="s-val" id="sumTotalPendiente">$0.00</div>
+    </div>
+    <div class="summary-box venc">
+      <div class="s-lbl">Monto Vencido</div>
+      <div class="s-val" id="sumVencido">$0.00</div>
+    </div>
+    <div class="summary-box">
+      <div class="s-lbl">Facturas por Pagar</div>
+      <div class="s-val" id="sumCantPendientes">0</div>
+    </div>
+  </div>
+
   <div class="filter-bar">
     <div class="filter-group">
       <label>Factura #</label>
@@ -165,60 +271,147 @@
     </div>
   </div>
 
-  <div class="table-container">
+  <div class="table-container" style="max-height: 410px; overflow-y: auto;">
     <table id="tablaPagos">
       <thead>
         <tr>
-          <th>Factura</th>
-          <th>Proveedor</th>
-          <th>Vencimiento</th>
-          <th>Total ($)</th>
-          <th>Saldo ($)</th>
-          <th>Estatus</th>
-          <th>Acciones</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Factura</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Proveedor</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Vencimiento</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Total ($)</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Saldo ($)</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Origen</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Estatus</th>
+          <th style="position: sticky; top: 0; z-index: 5;">Acciones</th>
         </tr>
       </thead>
       <tbody id="cuerpoTabla">
-        </tbody>
+        <tr><td colspan="8" style="text-align:center; padding:30px; color:#888;"><i class="fas fa-spinner fa-spin"></i> Sincronizando facturas de proveedores...</td></tr>
+      </tbody>
     </table>
+  </div>
+</div>
+
+<!-- Modal de Abono / Pago a Proveedor -->
+<div id="modalPagoProveedor" class="modal-overlay">
+  <div class="modal-card">
+    <h3>Abonar a Factura #<span id="mProvFactura"></span></h3>
+    <p id="mProvNombre" style="margin: 0 0 10px 0; font-size: 12.5px; color: #666; font-weight: 600;"></p>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; background:#fdfaf7; border:1px solid #ead7c5; padding:9px 12px; border-radius:8px; margin-bottom:14px;">
+      <span style="font-size:12.5px; color:#555;">Saldo Pendiente: <strong id="mProvSaldoTxt" style="color:var(--vencida); font-size:15px;">$0.00</strong></span>
+      <button type="button" class="btn-total-pill" onclick="usarSaldoCompleto()">Liquidar Total</button>
+    </div>
+
+    <div class="modal-field">
+      <label for="mProvMonto">Monto a Abonar ($ USD)</label>
+      <input type="number" id="mProvMonto" min="0.01" step="0.01" placeholder="0.00">
+    </div>
+
+    <div class="modal-field">
+      <label for="mProvOrigen">Origen de Fondo (Columna J)</label>
+      <select id="mProvOrigen">
+        <option value="Banco">Banco (Transferencia / Pago Móvil / Punto)</option>
+        <option value="Efectivo Dólares">Efectivo Dólares ($)</option>
+        <option value="Efectivo Bolívares">Efectivo Bolívares (Bs)</option>
+      </select>
+    </div>
+
+    <div class="modal-field" style="margin-bottom:4px;">
+      <label for="mProvNota">Referencia / Observación (Opcional)</label>
+      <input type="text" id="mProvNota" placeholder="Ej: Ref 48120 o monto pagado en Bs...">
+    </div>
+
+    <div class="modal-actions">
+      <button type="button" id="btnProvCancelar" onclick="cerrarModalPago()" style="background:#e2e8f0; color:#333;">Cancelar</button>
+      <button type="button" id="btnProvGuardar" onclick="confirmarPagoProveedor()" style="background:var(--ikigai-brown); color:white;">Registrar Pago</button>
+    </div>
   </div>
 </div>
 
 <script>
   let datosOriginales = [];
+  let listaVisible = [];
+  let itemSeleccionado = null;
+  let procesandoPagoProv = false;
+
+  function escapeHtml(txt) {
+    if (txt === null || txt === undefined) return "";
+    return txt.toString()
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
   window.onload = function() {
-    google.script.run.withSuccessHandler(mostrarDatos).obtenerListaPagos();
+    cargarPagos();
   };
 
+  function cargarPagos() {
+    google.script.run
+      .withSuccessHandler(mostrarDatos)
+      .withFailureHandler(err => {
+        document.getElementById('cuerpoTabla').innerHTML =
+          '<tr><td colspan="8" style="text-align:center; padding:30px; color:#d63031;">Error al cargar pagos: ' +
+          escapeHtml(err && err.message ? err.message : err) + '</td></tr>';
+      })
+      .obtenerListaPagos();
+  }
+
   function mostrarDatos(data) {
-    datosOriginales = data;
-    renderizarTabla(data);
+    datosOriginales = data || [];
+    filtrarTabla();
   }
 
   function renderizarTabla(lista) {
+    listaVisible = lista;
     const tbody = document.getElementById('cuerpoTabla');
     tbody.innerHTML = '';
-    
+
+    let totalPendiente = 0;
+    let totalVencido = 0;
+    let cantPorPagar = 0;
+
+    lista.forEach(item => {
+      const s = parseFloat(item.saldo) || 0;
+      if (s > 0.005) {
+        totalPendiente += s;
+        cantPorPagar++;
+        if ((item.estatus || '').toUpperCase() === 'VENCIDA') {
+          totalVencido += s;
+        }
+      }
+    });
+
+    document.getElementById('sumTotalPendiente').innerText = '$' + totalPendiente.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    document.getElementById('sumVencido').innerText = '$' + totalVencido.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    document.getElementById('sumCantPendientes').innerText = cantPorPagar;
+
     if (lista.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:30px; color:#999;">No hay pagos que coincidan con la búsqueda.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:30px; color:#999;">No hay pagos que coincidan con la búsqueda.</td></tr>';
       return;
     }
 
-    lista.forEach(item => {
+    lista.forEach((item, idx) => {
       const tr = document.createElement('tr');
-      const claseEstatus = item.estatus.toLowerCase();
-      
+      const estUpper = (item.estatus || 'PENDIENTE').toUpperCase();
+      const claseEstatus = estUpper.toLowerCase();
+      const saldoNum = parseFloat(item.saldo) || 0;
+      const totalNum = parseFloat(item.total) || 0;
+
       tr.innerHTML = `
-        <td style="font-weight:600; color:var(--ikigai-brown);">#${item.factura}</td>
-        <td>${item.proveedor}</td>
-        <td>${item.vencimiento}</td>
-        <td style="font-weight:600;">$${item.total.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-        <td style="color:var(--vencida); font-weight:700;">$${item.saldo.toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
-        <td><span class="badge ${claseEstatus}">${item.estatus}</span></td>
+        <td style="font-weight:600; color:var(--ikigai-brown);">#${escapeHtml(item.factura)}</td>
+        <td>${escapeHtml(item.proveedor)}</td>
+        <td>${escapeHtml(item.vencimiento)}</td>
+        <td style="font-weight:600;">$${totalNum.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+        <td style="color:${saldoNum > 0.005 ? 'var(--vencida)' : 'var(--pagada)'}; font-weight:700;">$${saldoNum.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+        <td style="font-size:11.5px; color:#666;">${escapeHtml(item.origenFondo || '—')}</td>
+        <td><span class="badge ${claseEstatus}">${escapeHtml(estUpper)}</span></td>
         <td>
-          ${item.saldo > 0 
-            ? `<button class="btn-pago" onclick="abrirModalPago('${item.factura}', ${item.saldo})">Abonar</button>` 
+          ${saldoNum > 0.005
+            ? `<button class="btn-pago" onclick="abrirModalIndice(${idx})">Abonar</button>`
             : '<i class="fas fa-check-circle check-done"></i>'}
         </td>
       `;
@@ -227,22 +420,25 @@
   }
 
   function filtrarTabla() {
-    const factura = document.getElementById('f_factura').value.toLowerCase();
-    const proveedor = document.getElementById('f_proveedor').value.toLowerCase();
+    const factura = document.getElementById('f_factura').value.toLowerCase().trim();
+    const proveedor = document.getElementById('f_proveedor').value.toLowerCase().trim();
     const estatus = document.getElementById('f_estatus').value;
     const fInicio = document.getElementById('f_inicio').value;
     const fFin = document.getElementById('f_fin').value;
 
     const filtrados = datosOriginales.filter(item => {
-      const matchFactura = item.factura.toString().toLowerCase().includes(factura);
-      const matchProv = item.proveedor.toLowerCase().includes(proveedor);
-      const matchEstatus = estatus === "" || item.estatus === estatus;
-      
+      const matchFactura = (item.factura || '').toString().toLowerCase().includes(factura);
+      const matchProv = (item.proveedor || '').toLowerCase().includes(proveedor);
+      const matchEstatus = estatus === "" || (item.estatus || '').toUpperCase() === estatus;
+
       let matchFecha = true;
       if (fInicio || fFin) {
-        const fechaItem = new Date(item.vencimientoISO); 
-        if (fInicio) matchFecha = matchFecha && fechaItem >= new Date(fInicio);
-        if (fFin) matchFecha = matchFecha && fechaItem <= new Date(fFin);
+        if (!item.vencimientoISO) {
+          matchFecha = false;
+        } else {
+          if (fInicio) matchFecha = matchFecha && item.vencimientoISO >= fInicio;
+          if (fFin) matchFecha = matchFecha && item.vencimientoISO <= fFin;
+        }
       }
 
       return matchFactura && matchProv && matchEstatus && matchFecha;
@@ -251,21 +447,88 @@
     renderizarTabla(filtrados);
   }
 
-  function abrirModalPago(factura, saldoMax) {
-    const monto = prompt(`Abonar a Factura #${factura}\nSaldo actual: $${saldoMax.toFixed(2)}\n\nIngrese monto:`);
-    if (monto && !isNaN(monto) && monto > 0) {
-      if (parseFloat(monto) > saldoMax + 0.01) {
-        alert("El monto no puede ser mayor al saldo pendiente.");
-        return;
-      }
-      const metodo = prompt("Método de pago (Efectivo, Banco, Zelle):");
-      if (!metodo) return;
+  function abrirModalIndice(idx) {
+    if (procesandoPagoProv) return;
+    const item = listaVisible[idx];
+    if (!item) return;
+    itemSeleccionado = item;
 
-      google.script.run.withSuccessHandler(res => {
-        alert("¡Pago registrado con éxito!");
-        google.script.run.withSuccessHandler(mostrarDatos).obtenerListaPagos();
-      }).registrarPagoProveedor(factura, monto, metodo);
+    const saldoNum = parseFloat(item.saldo) || 0;
+    document.getElementById('mProvFactura').innerText = item.factura;
+    document.getElementById('mProvNombre').innerText = item.proveedor + (item.vencimiento ? " • Vence: " + item.vencimiento : "");
+    document.getElementById('mProvSaldoTxt').innerText = "$" + saldoNum.toFixed(2);
+
+    const inputMonto = document.getElementById('mProvMonto');
+    inputMonto.value = saldoNum.toFixed(2);
+    inputMonto.max = saldoNum.toFixed(2);
+
+    document.getElementById('mProvNota').value = "";
+    if (item.origenFondo && ['Banco', 'Efectivo Dólares', 'Efectivo Bolívares'].includes(item.origenFondo)) {
+      document.getElementById('mProvOrigen').value = item.origenFondo;
+    } else {
+      document.getElementById('mProvOrigen').value = "Banco";
     }
+
+    document.getElementById('modalPagoProveedor').style.display = 'flex';
+  }
+
+  function usarSaldoCompleto() {
+    if (!itemSeleccionado) return;
+    document.getElementById('mProvMonto').value = (parseFloat(itemSeleccionado.saldo) || 0).toFixed(2);
+  }
+
+  function cerrarModalPago() {
+    if (procesandoPagoProv) return;
+    itemSeleccionado = null;
+    document.getElementById('modalPagoProveedor').style.display = 'none';
+  }
+
+  function confirmarPagoProveedor() {
+    if (procesandoPagoProv || !itemSeleccionado) return;
+
+    const saldoMax = parseFloat(itemSeleccionado.saldo) || 0;
+    const montoVal = parseFloat((document.getElementById('mProvMonto').value || "").replace(",", "."));
+    const origenVal = document.getElementById('mProvOrigen').value;
+    const notaVal = document.getElementById('mProvNota').value.trim();
+
+    if (!montoVal || isNaN(montoVal) || montoVal <= 0) {
+      return alert("Ingrese un monto válido mayor a $0.00.");
+    }
+    if (montoVal > saldoMax + 0.01) {
+      return alert("El monto ($" + montoVal.toFixed(2) + ") no puede ser mayor al saldo pendiente ($" + saldoMax.toFixed(2) + ").");
+    }
+
+    const btnGuardar = document.getElementById('btnProvGuardar');
+    const btnCancelar = document.getElementById('btnProvCancelar');
+    procesandoPagoProv = true;
+    btnGuardar.disabled = true;
+    btnCancelar.disabled = true;
+    btnGuardar.innerText = "Guardando...";
+
+    google.script.run
+      .withSuccessHandler(res => {
+        procesandoPagoProv = false;
+        btnGuardar.disabled = false;
+        btnCancelar.disabled = false;
+        btnGuardar.innerText = "Registrar Pago";
+        cerrarModalPago();
+        alert(res);
+        cargarPagos();
+      })
+      .withFailureHandler(err => {
+        procesandoPagoProv = false;
+        btnGuardar.disabled = false;
+        btnCancelar.disabled = false;
+        btnGuardar.innerText = "Registrar Pago";
+        alert("Error al registrar el pago: " + (err && err.message ? err.message : err));
+      })
+      .registrarPagoProveedor({
+        fila: itemSeleccionado.fila,
+        idFactura: itemSeleccionado.factura,
+        montoPago: Math.min(montoVal, saldoMax),
+        origenFondo: origenVal,
+        nota: notaVal
+      });
   }
 </script>
 

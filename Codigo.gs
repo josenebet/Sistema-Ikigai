@@ -11,6 +11,7 @@ function onOpen() {  var ui = SpreadsheetApp.getUi();
       .addSeparator()
       .addItem('📊 Cierre de Caja', 'mostrarCierreCaja')
       .addItem('📊 Resumen de Ventas', 'mostrarResumenVentas')
+      .addItem('📊 Actualizar Reporte de Caja', 'actualizarReporteCaja')
       .addSeparator()
       .addItem('🔎 Gestion Factura', 'mostrarGestionAnulaciones')
       .addItem('🔎 Gestion Inventario', 'mostrarGestionInventario')
@@ -78,13 +79,17 @@ function onEdit(e) {
 }
 function mostrarCierreCaja() {
   try {
-    // Creamos la interfaz desde el archivo HTML
-    var uiHtml = HtmlService.createTemplateFromFile('FormularioCierreCaja')
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var hojaSistema = ss.getSheetByName("Sistema");
+    var tpl = HtmlService.createTemplateFromFile('FormularioCierreCaja');
+    tpl.tasaDia = hojaSistema ? (parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1) : 1;
+
+    var uiHtml = tpl
         .evaluate()
-        .setWidth(550)
-        .setHeight(650)
-        .setSandboxMode(HtmlService.SandboxMode.IFRAME); // Asegura compatibilidad moderna
-        
+        .setWidth(560)
+        .setHeight(740)
+        .setSandboxMode(HtmlService.SandboxMode.IFRAME);
+
     SpreadsheetApp.getUi().showModalDialog(uiHtml, 'Cierre de Caja Diario');
   } catch (e) {
     Logger.log('Error al abrir: ' + e.toString());
@@ -94,13 +99,17 @@ function mostrarCierreCaja() {
 
 function mostrarGastos() {
   try {
-    // Creamos la interfaz desde el archivo HTML
-    var uiHtml = HtmlService.createTemplateFromFile('Gastos')
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var hojaSistema = ss.getSheetByName("Sistema");
+    var tpl = HtmlService.createTemplateFromFile('Gastos');
+    tpl.tasaDia = hojaSistema ? (parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1) : 1;
+
+    var uiHtml = tpl
         .evaluate()
-        .setWidth(850)
-        .setHeight(650)
-        .setSandboxMode(HtmlService.SandboxMode.IFRAME); // Asegura compatibilidad moderna
-        
+        .setWidth(760)
+        .setHeight(680)
+        .setSandboxMode(HtmlService.SandboxMode.IFRAME);
+
     SpreadsheetApp.getUi().showModalDialog(uiHtml, 'Registro de Gastos');
   } catch (e) {
     Logger.log('Error al abrir: ' + e.toString());
@@ -903,41 +912,82 @@ function sincronizarFacturasPagos() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var hojaCompra = ss.getSheetByName("Proveedor");
   var hojaPagos = ss.getSheetByName("Pagos_proveedor");
+  var hojaNombProv = ss.getSheetByName("Nomb_Proveedores");
+  if (!hojaCompra || !hojaPagos) return;
 
-  var listaOficial = obtenerListaProveedores().map(function(n) { return n.toUpperCase().trim(); });
+  var mapaOficial = {};
+  obtenerListaProveedores().forEach(function(n) {
+    mapaOficial[normalizarClave_(n)] = true;
+  });
 
   var compras = hojaCompra.getDataRange().getValues();
   var pagosExistentes = hojaPagos.getDataRange().getValues();
-  var facturasEnPagos = pagosExistentes.map(function(fila) { return fila[0].toString().trim(); });
+  var facturasEnPagos = {};
+  for (var p = 1; p < pagosExistentes.length; p++) {
+    var idExist = normalizarFacturaId_(pagosExistentes[p][0]);
+    if (idExist) facturasEnPagos[idExist] = true;
+  }
 
   var resumenCompra = {};
+  var nuevosProveedores = [];
 
   for (var i = 1; i < compras.length; i++) {
-    var idFactura = compras[i][0] ? compras[i][0].toString().trim() : "";
-    var nombreProv = compras[i][1] ? compras[i][1].toString().toUpperCase().trim() : "";
+    var idRaw = compras[i][0] ? compras[i][0].toString().trim() : "";
+    var idFactura = normalizarFacturaId_(idRaw);
+    var provOriginal = compras[i][1] ? compras[i][1].toString().trim() : "";
+    var nombreProv = provOriginal.toUpperCase();
+    var claveProv = normalizarClave_(nombreProv);
 
-    if (idFactura === "" || listaOficial.indexOf(nombreProv) === -1) continue;
+    if (!idFactura || !nombreProv) continue;
+
+    // Si aparece un proveedor válido en Proveedor que no estaba en Nomb_Proveedores (ej. DISTRIBUIDORA CHONA 2023), registrarlo
+    if (!mapaOficial[claveProv]) {
+      mapaOficial[claveProv] = true;
+      nuevosProveedores.push([nombreProv]);
+    }
 
     if (!resumenCompra[idFactura]) {
       resumenCompra[idFactura] = {
+        idOriginal: idRaw,
         proveedor: nombreProv,
         vencimiento: compras[i][3],
         total: 0
       };
     }
 
-    var montoRaw = compras[i][7].toString().replace('$', '').replace(',', '.').trim();
-    var monto = parseFloat(montoRaw) || 0;
+    var monto = parseMontoSeguro_(compras[i][7]);
     resumenCompra[idFactura].total += monto;
   }
 
+  if (nuevosProveedores.length > 0 && hojaNombProv) {
+    var filaDestProv = hojaNombProv.getLastRow() + 1;
+    hojaNombProv.getRange(filaDestProv, 1, nuevosProveedores.length, 1).setValues(nuevosProveedores);
+  }
+
+  var nuevasFilasPagos = [];
   for (var id in resumenCompra) {
-    if (facturasEnPagos.indexOf(id) === -1 && resumenCompra[id].total > 0) {
+    if (!facturasEnPagos[id] && resumenCompra[id].total > 0) {
       var info = resumenCompra[id];
       var totalRedondeado = Math.round(info.total * 100) / 100;
-      hojaPagos.appendRow([id, info.proveedor, totalRedondeado, 0, totalRedondeado, "PENDIENTE", info.vencimiento, "", "", ""]);
+      nuevasFilasPagos.push([
+        info.idOriginal || id,
+        info.proveedor,
+        totalRedondeado,
+        0,
+        totalRedondeado,
+        "PENDIENTE",
+        info.vencimiento,
+        "",
+        "",
+        ""
+      ]);
     }
   }
+
+  if (nuevasFilasPagos.length > 0) {
+    hojaPagos.getRange(hojaPagos.getLastRow() + 1, 1, nuevasFilasPagos.length, 10).setValues(nuevasFilasPagos);
+  }
+
   actualizarEstatusDias();
 }
 
@@ -973,63 +1023,151 @@ function actualizarEstatusDias() {
   }
 }
 
-function registrarPagoProveedor(idFactura, montoPago, metodo) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var hoja = ss.getSheetByName("Pagos_proveedor");
-  var datos = hoja.getDataRange().getValues();
-  
-  for (var i = 1; i < datos.length; i++) {
-    if (datos[i][0].toString() === idFactura.toString()) {
-      var abonadoAnterior = parseFloat(datos[i][3]) || 0;
-      var totalFactura = parseFloat(datos[i][2]);
-      
-      var nuevoAbonado = abonadoAnterior + parseFloat(montoPago);
-      var nuevoSaldo = Math.round((totalFactura - nuevoAbonado) * 100) / 100;
-      
-      hoja.getRange(i + 1, 4).setValue(nuevoAbonado); // Actualizar Col D
-      hoja.getRange(i + 1, 5).setValue(nuevoSaldo);   // Actualizar Col E
-      
-      // Opcional: Registrar detalle en una nota o historial
-      var notaActual = hoja.getRange(i + 1, 9).getValue();
-      var nuevaNota = notaActual + "\n Pago: $" + montoPago + " (" + metodo + ") el " + new Date().toLocaleDateString();
-      hoja.getRange(i + 1, 9).setValue(nuevaNota); // Col I para historial rápido
-      
-      actualizarEstatusDias();
-      return "Pago registrado. Saldo pendiente: $" + nuevoSaldo.toFixed(2);
+function registrarPagoProveedor(datosOrId, montoLegacy, metodoLegacy) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    var payload = (datosOrId && typeof datosOrId === "object")
+      ? datosOrId
+      : {
+          idFactura: datosOrId,
+          montoPago: montoLegacy,
+          origenFondo: metodoLegacy || "Banco",
+          nota: ""
+        };
+
+    var idBuscado = normalizarFacturaId_(payload.idFactura);
+    if (!idBuscado) {
+      throw new Error("Identificador de factura no válido.");
     }
+
+    var montoAbono = Math.round(parseMontoSeguro_(payload.montoPago) * 100) / 100;
+    if (montoAbono <= 0) {
+      throw new Error("El monto a abonar debe ser mayor a $0.00.");
+    }
+
+    var origenRaw = payload.origenFondo ? payload.origenFondo.toString().trim() : "Banco";
+    var origenClave = normalizarClave_(origenRaw);
+    var origenEstandar = "Banco";
+    if (origenClave.indexOf("DOLARES") !== -1 || origenClave.indexOf("USD") !== -1) {
+      origenEstandar = "Efectivo Dólares";
+    } else if (origenClave.indexOf("BOLIVARES") !== -1 || origenClave === "EFECTIVO BS") {
+      origenEstandar = "Efectivo Bolívares";
+    }
+
+    var notaExtra = payload.nota ? payload.nota.toString().trim() : "";
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var hoja = ss.getSheetByName("Pagos_proveedor");
+    if (!hoja) throw new Error("No se encontró la hoja 'Pagos_proveedor'.");
+
+    var datos = hoja.getDataRange().getValues();
+    var filaObjetivo = -1;
+
+    if (payload.fila && payload.fila >= 2 && payload.fila <= datos.length) {
+      if (normalizarFacturaId_(datos[payload.fila - 1][0]) === idBuscado) {
+        filaObjetivo = Number(payload.fila);
+      }
+    }
+
+    if (filaObjetivo === -1) {
+      for (var i = 1; i < datos.length; i++) {
+        if (normalizarFacturaId_(datos[i][0]) === idBuscado) {
+          filaObjetivo = i + 1;
+          break;
+        }
+      }
+    }
+
+    if (filaObjetivo === -1) {
+      throw new Error("Factura #" + idBuscado + " no encontrada en Pagos_proveedor.");
+    }
+
+    var filaActual = datos[filaObjetivo - 1];
+    var totalFactura = Math.round(parseMontoSeguro_(filaActual[2]) * 100) / 100;
+    var abonadoAnterior = Math.round(parseMontoSeguro_(filaActual[3]) * 100) / 100;
+    var saldoCol = Math.round(parseMontoSeguro_(filaActual[4]) * 100) / 100;
+    var saldoActual = Math.max(0, saldoCol > 0 ? saldoCol : Math.round((totalFactura - abonadoAnterior) * 100) / 100);
+    var estatusActual = normalizarClave_(filaActual[5]);
+
+    if (estatusActual === "PAGADA" || saldoActual <= 0.005) {
+      throw new Error("La factura #" + idBuscado + " ya se encuentra totalmente pagada.");
+    }
+
+    if (montoAbono > saldoActual + 0.01) {
+      throw new Error("El monto ($" + montoAbono.toFixed(2) + ") supera el saldo pendiente ($" + saldoActual.toFixed(2) + ").");
+    }
+
+    var abonoEfectivo = Math.min(montoAbono, saldoActual);
+    var nuevoAbonado = Math.min(totalFactura > 0 ? totalFactura : (abonadoAnterior + abonoEfectivo), Math.round((abonadoAnterior + abonoEfectivo) * 100) / 100);
+    var nuevoSaldo = Math.max(0, Math.round((saldoActual - abonoEfectivo) * 100) / 100);
+    if (nuevoSaldo <= 0.009) nuevoSaldo = 0;
+
+    var hoy = new Date();
+    var hoySinHora = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+    var fechaVenc = (filaActual[6] instanceof Date) ? filaActual[6] : new Date(filaActual[6]);
+    var dias = !isNaN(fechaVenc.getTime())
+      ? Math.ceil((fechaVenc.getTime() - hoySinHora.getTime()) / (1000 * 60 * 60 * 24))
+      : 0;
+
+    var nuevoEstatus = nuevoSaldo === 0
+      ? "PAGADA"
+      : (dias < 0 ? "VENCIDA" : "ABONADA");
+
+    var fechaStr = Utilities.formatDate(hoy, "GMT-4", "dd/MM/yyyy");
+    var notaActual = filaActual[8] ? filaActual[8].toString().trim() : "";
+    var lineaPago = "Pago: $" + abonoEfectivo.toFixed(2) + " [" + origenEstandar + "]" +
+      (notaExtra ? " (" + notaExtra + ")" : "") + " el " + fechaStr;
+    var nuevaNota = notaActual ? (notaActual + "\n" + lineaPago) : lineaPago;
+
+    // Actualizar Cols D..F (Abonado, Saldo, Estatus) y Cols I..J (Observación y Origen Fondo)
+    hoja.getRange(filaObjetivo, 4, 1, 3).setValues([[nuevoAbonado, nuevoSaldo, nuevoEstatus]]);
+    hoja.getRange(filaObjetivo, 9, 1, 2).setValues([[nuevaNota, origenEstandar]]);
+
+    return "✅ Pago de $" + abonoEfectivo.toFixed(2) + " registrado (" + origenEstandar + "). Saldo pendiente: $" + nuevoSaldo.toFixed(2);
+  } finally {
+    lock.releaseLock();
   }
-  return "Error: Factura no encontrada.";
 }
 
 function obtenerListaPagos() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  // Primero sincronizamos por si hay compras nuevas
-  sincronizarFacturasPagos(); 
-  
+  sincronizarFacturasPagos();
+
   const hoja = ss.getSheetByName("Pagos_proveedor");
+  if (!hoja || hoja.getLastRow() < 2) return [];
   const datos = hoja.getDataRange().getValues();
   const resultados = [];
 
   for (let i = 1; i < datos.length; i++) {
-    // Convertir fecha de la hoja a formato ISO para que el JS del HTML pueda compararla
-    let fechaRaw = datos[i][6]; // Columna G: Vencimiento
+    const facId = normalizarFacturaId_(datos[i][0]);
+    if (!facId && !datos[i][1]) continue;
+
+    let fechaRaw = datos[i][6];
     let fechaISO = "";
     let fechaBonita = "";
-    
-    if (fechaRaw instanceof Date) {
-      fechaISO = fechaRaw.toISOString().split('T')[0];
-      fechaBonita = Utilities.formatDate(fechaRaw, "GMT-4", "dd/MM/yyyy");
+
+    if (fechaRaw) {
+      const fObj = (fechaRaw instanceof Date) ? fechaRaw : new Date(fechaRaw);
+      if (!isNaN(fObj.getTime())) {
+        fechaISO = Utilities.formatDate(fObj, "GMT-4", "yyyy-MM-dd");
+        fechaBonita = Utilities.formatDate(fObj, "GMT-4", "dd/MM/yyyy");
+      }
     }
 
     resultados.push({
-      factura: datos[i][0],
-      proveedor: datos[i][1],
-      total: parseFloat(datos[i][2]) || 0,
-      abonado: parseFloat(datos[i][3]) || 0,
-      saldo: Math.round((parseFloat(datos[i][4]) || 0) * 100) / 100,
-      estatus: datos[i][5],
+      fila: i + 1,
+      factura: facId || datos[i][0],
+      proveedor: datos[i][1] ? datos[i][1].toString().trim() : "",
+      total: Math.round(parseMontoSeguro_(datos[i][2]) * 100) / 100,
+      abonado: Math.round(parseMontoSeguro_(datos[i][3]) * 100) / 100,
+      saldo: Math.max(0, Math.round(parseMontoSeguro_(datos[i][4]) * 100) / 100),
+      estatus: datos[i][5] ? datos[i][5].toString().trim().toUpperCase() : "PENDIENTE",
       vencimiento: fechaBonita,
-      vencimientoISO: fechaISO
+      vencimientoISO: fechaISO,
+      origenFondo: datos[i][9] ? datos[i][9].toString().trim() : "",
+      observacion: datos[i][8] ? datos[i][8].toString().trim() : ""
     });
   }
   return resultados;
@@ -1038,8 +1176,8 @@ function obtenerListaPagos() {
 function mostrarModuloPagos() {
   var html = HtmlService.createHtmlOutputFromFile('PagosProveedores')
       .setTitle('Control de Pagos a Proveedores')
-      .setWidth(1000)
-      .setHeight(600);
+      .setWidth(1050)
+      .setHeight(680);
   SpreadsheetApp.getUi().showModalDialog(html, ' ');
 }
 
@@ -1424,117 +1562,287 @@ function procesarMultiplesPagos(listaPagos) {
 }
 
 function actualizarReporteCaja() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const hojaVentas = ss.getSheetByName("Ventas");
-  const hojaPagos = ss.getSheetByName("Pagos_proveedor");
-  const hojaCobranza = ss.getSheetByName("Cobranza");
-  const hojaReporte = ss.getSheetByName("Reporte");
-  const hojaSistema = ss.getSheetByName("Sistema");
-  
-  // Verificación de existencia de hojas
-  if (!hojaVentas || !hojaPagos || !hojaReporte || !hojaCobranza) {
-    return SpreadsheetApp.getUi().alert("Error: Faltan hojas base (Ventas, Pagos_proveedor, Cobranza o Reporte).");
+  const ui = SpreadsheetApp.getUi();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    return ui.alert("Operación en curso", "Otro proceso está actualizando el documento. Intente en unos segundos.", ui.ButtonSet.OK);
   }
 
-  // Carga de Datos y Tasa
-  const tasa = parseFloat(hojaSistema.getRange("B2").getValue()) || 1;
-  const datosVentas = hojaVentas.getDataRange().getValues();
-  const datosPagos = hojaPagos.getDataRange().getValues();
-  const datosCobranza = hojaCobranza.getDataRange().getValues();
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const hojaVentas = ss.getSheetByName("Ventas");
+    const hojaPagos = ss.getSheetByName("Pagos_proveedor");
+    const hojaCobranza = ss.getSheetByName("Cobranza");
+    const hojaGastos = ss.getSheetByName("Gastos");
+    const hojaReporte = ss.getSheetByName("Reporte");
+    const hojaSistema = ss.getSheetByName("Sistema");
 
-  // Acumuladores de saldo
-  let saldos = { usdEfec: 0, bsEfec: 0, banco: 0 };
+    if (!hojaVentas || !hojaPagos || !hojaReporte || !hojaCobranza || !hojaSistema) {
+      return ui.alert("Error: Faltan hojas base (Ventas, Pagos_proveedor, Cobranza, Sistema o Reporte).");
+    }
 
-  // --- 1. PROCESAR VENTAS (INGRESOS DIRECTOS) ---
-  for (let i = 1; i < datosVentas.length; i++) {
-    let estatusVenta = datosVentas[i][8]; // Columna I: PAGADO / CREDITO
-    let metodoVenta = datosVentas[i][9];  // Columna J: Método
-    let montoTotalUsd = parseFloat(datosVentas[i][7].toString().replace(',', '.')) || 0; // Columna H
-    let obsVenta = datosVentas[i][10] || ""; // Columna K: Desglose Mixto
+    const tasa = parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1;
+    const datosVentas = hojaVentas.getDataRange().getValues();
+    const datosPagos = hojaPagos.getDataRange().getValues();
+    const datosCobranza = hojaCobranza.getDataRange().getValues();
+    let datosGastos = (hojaGastos && hojaGastos.getLastRow() > 0) ? hojaGastos.getDataRange().getValues() : [];
 
-    if (estatusVenta === "PAGADO") {
-      if (metodoVenta === "Efectivo Dólares") {
-        saldos.usdEfec += montoTotalUsd;
-      } 
-      else if (metodoVenta === "Efectivo Bolívares") {
-        saldos.bsEfec += (montoTotalUsd * tasa);
-      } 
-      else if (metodoVenta === "Pago Móvil" || metodoVenta === "Punto de Venta") {
-        saldos.banco += (montoTotalUsd * tasa);
-      } 
-      else if (metodoVenta === "MIXTO") {
-        // Extraemos montos del texto "USD:X$ | EfecBs:X | Punto:X | PM:X"
-        saldos.usdEfec += extraerMonto(obsVenta, "USD:", "$");
-        saldos.bsEfec += extraerMonto(obsVenta, "EfecBs:", " |");
-        saldos.banco += extraerMonto(obsVenta, "Punto:", " |") + extraerMonto(obsVenta, "PM:", " |");
+    // 0. Verificación preventiva en Gastos: detectar montos antiguos en Bs cargados como USD (ej. 1200 en AGUA POTABLE / EFECTIVO Bs)
+    if (hojaGastos && datosGastos.length > 1) {
+      if (!datosGastos[0][0] || datosGastos[0][0].toString().trim() === "") {
+        hojaGastos.getRange(1, 1).setValue("FECHA");
+      }
+
+      const sospechososBs = [];
+      for (let g = 1; g < datosGastos.length; g++) {
+        const montoG = parseMontoSeguro_(datosGastos[g][2]);
+        const pagoG = normalizarClave_(datosGastos[g][3]);
+        const obsG = datosGastos[g][4] ? datosGastos[g][4].toString() : "";
+        if (
+          montoG >= 500 &&
+          (pagoG.indexOf("BOLIVARES") !== -1 || pagoG === "EFECTIVO BS") &&
+          obsG.indexOf("[Pago en Bs") === -1 &&
+          obsG.indexOf("[Convertido de Bs") === -1
+        ) {
+          sospechososBs.push({ idx: g, tipo: datosGastos[g][1], monto: montoG, obs: obsG });
+        }
+      }
+
+      if (sospechososBs.length > 0) {
+        const ejTexto = sospechososBs.map(function(s) { return s.tipo + ": " + s.monto; }).join(", ");
+        const respG = ui.alert(
+          "Montos en Bolívares detectados en Gastos",
+          "Se detectaron " + sospechososBs.length + " registro(s) en la hoja Gastos con pago en Efectivo Bs y monto >= 500 en la columna MONTO ($) (" + ejTexto + ").\n\n" +
+          "¿Fueron ingresados originalmente en Bolívares y desea convertirlos ahora a USD (usando tasa " + tasa + " Bs/$) para que no descuenten miles de dólares por error?",
+          ui.ButtonSet.YES_NO
+        );
+        if (respG === ui.Button.YES) {
+          sospechososBs.forEach(function(s) {
+            const usdConv = Math.round((s.monto / tasa) * 100) / 100;
+            const nuevaObs = "[Convertido de Bs. " + s.monto.toFixed(2) + " @ Tasa " + tasa + "]" + (s.obs ? " " + s.obs : "");
+            hojaGastos.getRange(s.idx + 1, 3).setValue(usdConv);
+            hojaGastos.getRange(s.idx + 1, 5).setValue(nuevaObs);
+            datosGastos[s.idx][2] = usdConv;
+            datosGastos[s.idx][4] = nuevaObs;
+          });
+        }
       }
     }
-  }
 
-  // --- 2. PROCESAR COBRANZA (INGRESOS POR PAGO DE DEUDAS) ---
-  for (let k = 1; k < datosCobranza.length; k++) {
-    let montoAbonadoUsd = parseFloat(datosCobranza[k][6].toString().replace(',', '.')) || 0; // Columna G: ABONADO $
-    let formaPagoDeuda = datosCobranza[k][10].toString(); // Columna K: Ahora con opciones fijas
+    // Acumuladores unificados en USD ($) para evitar errores de escala entre Bs y USD
+    const saldosUsd = { usdEfec: 0, bsEfec: 0, banco: 0 };
 
-    if (montoAbonadoUsd > 0) {
-      if (formaPagoDeuda === "Efectivo Dólares") {
-        saldos.usdEfec += montoAbonadoUsd;
-      } 
-      else if (formaPagoDeuda === "Efectivo Bolívares") {
-        saldos.bsEfec += (montoAbonadoUsd * tasa);
-      } 
-      else if (formaPagoDeuda === "Banco") {
-        saldos.banco += (montoAbonadoUsd * tasa);
+    const clasificarIngresoUsd_ = function(montoUsd, metodoTexto, desgloseMixto) {
+      if (montoUsd <= 0) return;
+      const m = normalizarClave_(metodoTexto);
+
+      if (m.indexOf("MIXTO") !== -1) {
+        if (desgloseMixto && desgloseMixto.indexOf("USD:") !== -1) {
+          const u = extraerMonto(desgloseMixto, "USD:");
+          const eb = extraerMonto(desgloseMixto, "EfecBs:") / tasa;
+          const pt = extraerMonto(desgloseMixto, "Punto:") / tasa;
+          const pm = extraerMonto(desgloseMixto, "PM:") / tasa;
+          const sumaMix = u + eb + pt + pm;
+          if (sumaMix > 0) {
+            // Ajustar proporcionalmente si no excede o si hubo redondeo de tasa
+            const factor = (sumaMix > montoUsd + 0.05) ? (montoUsd / sumaMix) : 1;
+            saldosUsd.usdEfec += (u * factor);
+            saldosUsd.bsEfec += (eb * factor);
+            saldosUsd.banco += ((pt + pm) * factor);
+            return;
+          }
+        }
+        saldosUsd.banco += montoUsd;
+        return;
+      }
+
+      if (m.indexOf("DOLARES") !== -1 || m === "EFECTIVO $" || m.indexOf("USD") !== -1) {
+        saldosUsd.usdEfec += montoUsd;
+      } else if (m.indexOf("BOLIVARES") !== -1 || m === "EFECTIVO BS") {
+        saldosUsd.bsEfec += montoUsd;
+      } else {
+        // Pago Móvil, Punto de Venta, Transferencia, Banco, etc.
+        saldosUsd.banco += montoUsd;
+      }
+    };
+
+    // --- 1. INDEXAR VENTAS POR FACTURA Y CLIENTE (desde fila 0 porque Ventas no tiene encabezado) ---
+    const facturasVentas = {};
+    const facturasVentasPorIdSolo = {};
+
+    for (let i = 0; i < datosVentas.length; i++) {
+      const fila = datosVentas[i];
+      const facId = normalizarFacturaId_(fila[0]);
+      if (facId.toUpperCase() === "FACTURA" || facId.toUpperCase() === "# FACTURA") continue;
+      if (!fila[1] && !fila[2] && !facId) continue;
+
+      const estado = normalizarClave_(fila[8]);
+      if (estado === "ANULADA") continue;
+
+      const cliNorm = normalizarClave_(fila[2]);
+      const claveFactura = (facId || ("FILA_" + i)) + "||" + cliNorm;
+      const montoLinea = parseMontoSeguro_(fila[7]);
+
+      if (!facturasVentas[claveFactura]) {
+        facturasVentas[claveFactura] = {
+          fac: facId,
+          cli: cliNorm,
+          estado: estado,
+          metodo: fila[9] ? fila[9].toString().trim() : "",
+          obsMixto: fila[10] ? fila[10].toString().trim() : "",
+          totalPagadoUsd: 0
+        };
+      }
+      if (estado === "PAGADO") {
+        facturasVentas[claveFactura].totalPagadoUsd += montoLinea;
+        if (!facturasVentas[claveFactura].obsMixto && fila[10]) {
+          facturasVentas[claveFactura].obsMixto = fila[10].toString().trim();
+        }
+      }
+      if (facId) {
+        if (!facturasVentasPorIdSolo[facId]) facturasVentasPorIdSolo[facId] = [];
+        if (facturasVentasPorIdSolo[facId].indexOf(claveFactura) === -1) {
+          facturasVentasPorIdSolo[facId].push(claveFactura);
+        }
       }
     }
-  }
 
-  // --- 3. PROCESAR PAGOS PROVEEDOR (EGRESOS / GASTOS) ---
-  for (let j = 1; j < datosPagos.length; j++) {
-    let montoGastadoRaw = datosPagos[j][3]; // Columna D: TOTAL ABONADO
-    let montoGastado = parseFloat(montoGastadoRaw.toString().replace(',', '.')) || 0;
-    let origenFondo = datosPagos[j][9].toString(); // Columna J: ORIGEN FONDO
+    // --- 2. PROCESAR COBRANZA (ÚNICA FUENTE PARA FACTURAS QUE NACIERON A CRÉDITO, SIN DOBLE CONTEO NI SOBRE-ABONOS) ---
+    const paresEnCobranza = {};
+    const cobUnicos = {};
 
-    if (montoGastado > 0) {
-      if (origenFondo === "Efectivo Dólares") {
-        saldos.usdEfec -= montoGastado; // Restamos $
-      } 
-      else if (origenFondo === "Efectivo Bolívares") {
-        saldos.bsEfec -= montoGastado; // Restamos Bs
-      } 
-      else if (origenFondo === "Banco") {
-        saldos.banco -= montoGastado; // Restamos Bs del banco
+    for (let k = 1; k < datosCobranza.length; k++) {
+      const estCob = normalizarClave_(datosCobranza[k][8]);
+      if (estCob === "ANULADA") continue;
+
+      const facCob = normalizarFacturaId_(datosCobranza[k][1]);
+      const cliCob = normalizarClave_(datosCobranza[k][3]);
+      if (!facCob && !cliCob) continue;
+
+      const parCob = facCob + "||" + cliCob;
+      paresEnCobranza[parCob] = true;
+      // Si en Ventas esa factura pertenece a un único cliente, marcarla también para evitar doble conteo por diferencias menores de nombre
+      if (facCob && facturasVentasPorIdSolo[facCob] && facturasVentasPorIdSolo[facCob].length === 1) {
+        paresEnCobranza[facturasVentasPorIdSolo[facCob][0]] = true;
+      }
+
+      const totalVentaCob = parseMontoSeguro_(datosCobranza[k][5]);
+      const abonadoRawCob = parseMontoSeguro_(datosCobranza[k][6]);
+      // Topar en totalVentaCob para neutralizar los sobre-abonos históricos por doble/triple clic
+      const abonadoRealUsd = (totalVentaCob > 0) ? Math.min(abonadoRawCob, totalVentaCob) : abonadoRawCob;
+      const obsCob = datosCobranza[k][10] ? datosCobranza[k][10].toString().trim() : "";
+
+      // Deduplicar posibles filas gemelas históricas de la misma (Factura + Cliente) quedándose con la de mayor abono válido
+      if (!cobUnicos[parCob] || abonadoRealUsd > cobUnicos[parCob].abonado) {
+        cobUnicos[parCob] = {
+          fac: facCob,
+          par: parCob,
+          abonado: abonadoRealUsd,
+          obs: obsCob
+        };
       }
     }
+
+    for (const pc in cobUnicos) {
+      const regC = cobUnicos[pc];
+      if (regC.abonado <= 0) continue;
+
+      const obsNorm = normalizarClave_(regC.obs);
+      if (obsNorm.indexOf("PAGO MIXTO") !== -1) {
+        clasificarIngresoUsd_(regC.abonado, "MIXTO", regC.obs);
+      } else if (
+        obsNorm.indexOf("DOLARES") !== -1 ||
+        obsNorm.indexOf("BOLIVARES") !== -1 ||
+        obsNorm.indexOf("BANCO") !== -1 ||
+        obsNorm.indexOf("PUNTO") !== -1 ||
+        obsNorm.indexOf("PAGO MOVIL") !== -1
+      ) {
+        clasificarIngresoUsd_(regC.abonado, regC.obs, "");
+      } else {
+        // Respaldo (ej. "Pago en cascada global"): usar método sincronizado en Ventas o Banco por defecto
+        const infoV = facturasVentas[regC.par];
+        clasificarIngresoUsd_(regC.abonado, (infoV && infoV.metodo) ? infoV.metodo : "Banco", "");
+      }
+    }
+
+    // --- 3. SUMAR VENTAS DIRECTAS DE CONTADO (EXCLUYENDO LAS GESTIONADAS EN COBRANZA) ---
+    for (const cv in facturasVentas) {
+      if (paresEnCobranza[cv]) continue;
+      const fv = facturasVentas[cv];
+      if (fv.totalPagadoUsd > 0) {
+        clasificarIngresoUsd_(fv.totalPagadoUsd, fv.metodo, fv.obsMixto);
+      }
+    }
+
+    // --- 4. RESTAR EGRESOS DE PAGOS A PROVEEDORES (EN USD) ---
+    for (let j = 1; j < datosPagos.length; j++) {
+      const estPago = normalizarClave_(datosPagos[j][5]);
+      if (estPago === "ANULADA") continue;
+
+      const montoPagadoUsd = parseMontoSeguro_(datosPagos[j][3]); // Col D: TOTAL ABONADO ($)
+      if (montoPagadoUsd <= 0) continue;
+
+      const origenRaw = (datosPagos[j][9] ? datosPagos[j][9].toString() : "") || (datosPagos[j][8] ? datosPagos[j][8].toString() : "");
+      const origenNorm = normalizarClave_(origenRaw);
+
+      if (origenNorm.indexOf("DOLARES") !== -1 || origenNorm.indexOf("USD") !== -1) {
+        saldosUsd.usdEfec -= montoPagadoUsd;
+      } else if (origenNorm.indexOf("BOLIVARES") !== -1 || origenNorm === "EFECTIVO BS") {
+        saldosUsd.bsEfec -= montoPagadoUsd;
+      } else if (
+        origenNorm.indexOf("BANCO") !== -1 ||
+        origenNorm.indexOf("TRANSFERENCIA") !== -1 ||
+        origenNorm.indexOf("PAGO MOVIL") !== -1 ||
+        origenNorm.indexOf("PUNTO") !== -1
+      ) {
+        saldosUsd.banco -= montoPagadoUsd;
+      }
+    }
+
+    // --- 5. RESTAR EGRESOS OPERATIVOS DE LA HOJA GASTOS (EN USD) ---
+    for (let g = 1; g < datosGastos.length; g++) {
+      const montoGastoUsd = parseMontoSeguro_(datosGastos[g][2]); // Col C: MONTO ($)
+      if (montoGastoUsd <= 0) continue;
+
+      const tipoPagoGasto = normalizarClave_(datosGastos[g][3]); // Col D: TIPO DE PAGO
+      if (tipoPagoGasto.indexOf("EFECTIVO $") !== -1 || tipoPagoGasto.indexOf("DOLARES") !== -1 || tipoPagoGasto.indexOf("USD") !== -1) {
+        saldosUsd.usdEfec -= montoGastoUsd;
+      } else if (tipoPagoGasto.indexOf("EFECTIVO BS") !== -1 || tipoPagoGasto.indexOf("BOLIVARES") !== -1) {
+        saldosUsd.bsEfec -= montoGastoUsd;
+      } else {
+        // PAGO MOVIL, TRANSFERENCIA, PUNTO DE VENTA, BANCO
+        saldosUsd.banco -= montoGastoUsd;
+      }
+    }
+
+    // --- 6. ESCRIBIR SALDOS EN HOJA REPORTE EN BLOQUE Y ASEGURAR FÓRMULAS DE TOTAL ---
+    const matrizReporte = [
+      [Math.round(saldosUsd.usdEfec * tasa * 100) / 100, Math.round(saldosUsd.usdEfec * 100) / 100],
+      [Math.round(saldosUsd.bsEfec * tasa * 100) / 100,  Math.round(saldosUsd.bsEfec * 100) / 100],
+      [Math.round(saldosUsd.banco * tasa * 100) / 100,   Math.round(saldosUsd.banco * 100) / 100]
+    ];
+
+    hojaReporte.getRange("B2:C4").setValues(matrizReporte).setNumberFormat("#,##0.00");
+    if (!hojaReporte.getRange("B5").getFormula()) {
+      hojaReporte.getRange("B5").setFormula("=SUM(B2:B4)").setNumberFormat("#,##0.00");
+    }
+    if (!hojaReporte.getRange("C5").getFormula()) {
+      hojaReporte.getRange("C5").setFormula("=SUM(C2:C4)").setNumberFormat("#,##0.00");
+    }
+
+    SpreadsheetApp.getActive().toast("Caja sincronizada con Ventas, Cobranza, Pagos a Proveedores y Gastos.", "Reporte Actualizado ✅", 5);
+  } finally {
+    lock.releaseLock();
   }
-
-  // --- 4. ACTUALIZAR HOJA DE REPORTE ---
-  // Limpiamos los resultados anteriores en el rango especificado
-  hojaReporte.getRange("B2:C4").clearContent();
-
-  // Escribimos los nuevos saldos con formato de moneda
-  // B = Saldo en Bs | C = Saldo en $
-  
-  // Fila Dólares Efectivo
-  hojaReporte.getRange("B2").setValue(saldos.usdEfec * tasa).setNumberFormat("#,##0.00");
-  hojaReporte.getRange("C2").setValue(saldos.usdEfec).setNumberFormat("#,##0.00");
-  
-  // Fila Bolívares Efectivo
-  hojaReporte.getRange("B3").setValue(saldos.bsEfec).setNumberFormat("#,##0.00");
-  hojaReporte.getRange("C3").setValue(saldos.bsEfec / tasa).setNumberFormat("#,##0.00");
-  
-  // Fila Banco
-  hojaReporte.getRange("B4").setValue(saldos.banco).setNumberFormat("#,##0.00");
-  hojaReporte.getRange("C4").setValue(saldos.banco / tasa).setNumberFormat("#,##0.00");
-
-  SpreadsheetApp.getActive().toast("Caja sincronizada con Ventas, Cobranzas y Gastos.", "Reporte Actualizado ✅");
 }
 
-function extraerMonto(texto, prefijo, sufijo) {
-  if (texto.indexOf(prefijo) === -1) return 0;
+function extraerMonto(texto, prefijo) {
+  if (!texto || texto.indexOf(prefijo) === -1) return 0;
   try {
-    let parte = texto.split(prefijo)[1].split(sufijo)[0];
-    return parseFloat(parte.trim().replace(',', '.')) || 0;
+    const resto = texto.split(prefijo)[1];
+    const match = resto.match(/^\s*([0-9]+(?:[.,][0-9]+)?)/);
+    if (!match) return 0;
+    return parseMontoSeguro_(match[1]);
   } catch (e) {
     return 0;
   }
@@ -1579,40 +1887,84 @@ function abrirResumenDeudores() {
 }
 
 function registrarCierreCaja(datos) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var hoja = ss.getSheetByName("Cierre Caja");
-    
+    var hojaSistema = ss.getSheetByName("Sistema");
+
+    var encabezadosIdeales = [[
+      "FECHA",
+      "HORA",
+      "EFECTIVO BS",
+      "EFECTIVO USD ($)",
+      "PUNTO DE VENTA BS",
+      "PAGO MOVIL / TRANSF. BS",
+      "TASA (BS/$)",
+      "TOTAL COMBINADO ($)"
+    ]];
+
     if (!hoja) {
       hoja = ss.insertSheet("Cierre Caja");
-      hoja.appendRow(["FECHA", "HORA", "EFECTIVO BS", "EFECTIVO USD", "PUNTO DE VENTA BS", "TOTAL COMBINADO (REF)"]);
-      hoja.getRange("A1:F1").setFontWeight("bold").setBackground("#5C230E").setFontColor("white");
+      hoja.getRange(1, 1, 1, 8).setValues(encabezadosIdeales)
+        .setFontWeight("bold")
+        .setBackground("#5C230E")
+        .setFontColor("white");
+    } else {
+      // Si la hoja aún tiene el encabezado viejo de 6 columnas (F1 = TOTAL COMBINADO), expandir a 8 columnas conservando datos previos
+      var encActual = hoja.getRange(1, 1, 1, 8).getValues()[0];
+      if (normalizarClave_(encActual[5]).indexOf("TOTAL") !== -1 && !encActual[7]) {
+        var ultFila = hoja.getLastRow();
+        if (ultFila >= 2) {
+          var viejosTotales = hoja.getRange(2, 6, ultFila - 1, 1).getValues();
+          var cerosPM = viejosTotales.map(function() { return [0]; });
+          hoja.getRange(2, 8, ultFila - 1, 1).setValues(viejosTotales);
+          hoja.getRange(2, 6, ultFila - 1, 1).setValues(cerosPM);
+        }
+        hoja.getRange(1, 1, 1, 8).setValues(encabezadosIdeales)
+          .setFontWeight("bold")
+          .setBackground("#5C230E")
+          .setFontColor("white");
+      }
     }
-    
-    // CAMBIO: Procesar la fecha que viene del formulario
-    // El formato del input date es YYYY-MM-DD
-    var partesFecha = datos.fechaManual.split('-');
-    var fechaObj = new Date(partesFecha[0], partesFecha[1] - 1, partesFecha[2]);
-    
-    // La hora sigue siendo la del momento real del registro
+
+    var partesFecha = (datos.fechaManual || "").split("-");
+    if (partesFecha.length !== 3) {
+      throw new Error("Fecha de cierre inválida.");
+    }
+    var fechaObj = new Date(Number(partesFecha[0]), Number(partesFecha[1]) - 1, Number(partesFecha[2]));
     var horaActual = Utilities.formatDate(new Date(), "GMT-4", "HH:mm:ss");
-    
-    // CAMBIO: Calculamos un total referencial simple (puedes ajustarlo si tienes tasa)
-    var totalRef = datos.bs + datos.usd + datos.punto;
 
-    // Insertamos la fila con la FECHA MANUAL
-    hoja.appendRow([
-      fechaObj,       // FECHA elegida en el formulario
-      horaActual,     // HORA del registro
-      datos.bs,
-      datos.usd,
-      datos.punto,
-      totalRef        // TOTAL
-    ]);
+    var tasaSistema = hojaSistema ? (parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1) : 1;
+    var tasaAplicada = parseMontoSeguro_(datos.tasa) > 0 ? parseMontoSeguro_(datos.tasa) : tasaSistema;
 
+    var efectivoBs = Math.max(0, Math.round(parseMontoSeguro_(datos.bs) * 100) / 100);
+    var efectivoUsd = Math.max(0, Math.round(parseMontoSeguro_(datos.usd) * 100) / 100);
+    var puntoBs = Math.max(0, Math.round(parseMontoSeguro_(datos.punto) * 100) / 100);
+    var pagoMovilBs = Math.max(0, Math.round(parseMontoSeguro_(datos.pagoMovil) * 100) / 100);
+
+    // Convertir montos en Bolívares a USD con la tasa del cierre antes de combinar con Efectivo USD
+    var totalCombinadoUsd = Math.round((efectivoUsd + ((efectivoBs + puntoBs + pagoMovilBs) / tasaAplicada)) * 100) / 100;
+
+    var filaNueva = [[
+      fechaObj,
+      horaActual,
+      efectivoBs,
+      efectivoUsd,
+      puntoBs,
+      pagoMovilBs,
+      tasaAplicada,
+      totalCombinadoUsd
+    ]];
+
+    hoja.getRange(hoja.getLastRow() + 1, 1, 1, 8).setValues(filaNueva);
     return "Éxito";
   } catch (e) {
-    throw "Error en servidor: " + e.message;
+    throw new Error("Error en servidor: " + (e && e.message ? e.message : e));
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -2121,9 +2473,13 @@ function repararFormulasProductos() {
  * @return {Object} Objeto con estado de la operación (exito: true/false)
  */
 function registrarGastoBackend(datos) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const hojaGastos = ss.getSheetByName("Gastos");
+    const hojaSistema = ss.getSheetByName("Sistema");
 
     if (!hojaGastos) {
       return {
@@ -2132,40 +2488,72 @@ function registrarGastoBackend(datos) {
       };
     }
 
-    // Validaciones básicas de seguridad del lado del servidor
-    if (!datos.fecha || !datos.tipoGasto || !datos.monto || !datos.tipoPago) {
+    const montoIngresado = parseMontoSeguro_(datos.monto);
+    if (!datos.fecha || !datos.tipoGasto || montoIngresado <= 0 || !datos.tipoPago) {
       return {
         exito: false,
-        mensaje: "Error: Por favor complete todos los campos obligatorios."
+        mensaje: "Error: Por favor complete todos los campos obligatorios con un monto válido."
       };
     }
 
-    // Formatear o convertir fecha si es necesario
-    const fechaObj = new Date(datos.fecha + "T00:00:00");
+    // Completar encabezado A1 = FECHA si estaba en blanco
+    if (hojaGastos.getLastRow() >= 1) {
+      const a1Val = hojaGastos.getRange(1, 1).getValue();
+      if (!a1Val || a1Val.toString().trim() === "") {
+        hojaGastos.getRange(1, 1).setValue("FECHA");
+      }
+    }
 
-    // Construir la fila siguiendo el orden exacto de las columnas:
-    // [ FECHA, TIPO DE GASTO, MONTO ($), TIPO DE PAGO, OBSERVACIONES ]
-    const nuevaFila = [
+    const partes = datos.fecha.split("-");
+    const fechaObj = (partes.length === 3)
+      ? new Date(Number(partes[0]), Number(partes[1]) - 1, Number(partes[2]))
+      : new Date(datos.fecha + "T00:00:00");
+
+    const moneda = (datos.moneda || "USD").toString().toUpperCase();
+    const tasaSistema = hojaSistema ? (parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1) : 1;
+    const tasaAplicada = parseMontoSeguro_(datos.tasa) > 0 ? parseMontoSeguro_(datos.tasa) : tasaSistema;
+
+    let montoUsd = Math.round(montoIngresado * 100) / 100;
+    let obsUsuario = datos.observaciones ? datos.observaciones.toString().trim() : "";
+    let obsFinal = obsUsuario;
+
+    if (moneda === "BS") {
+      if (tasaAplicada <= 0) {
+        return {
+          exito: false,
+          mensaje: "Error: La tasa de cambio debe ser mayor a cero para convertir Bolívares a USD."
+        };
+      }
+      montoUsd = Math.round((montoIngresado / tasaAplicada) * 100) / 100;
+      const detalleBs = "[Pago en Bs: Bs. " + montoIngresado.toFixed(2) + " @ Tasa " + tasaAplicada.toFixed(2) + "]";
+      obsFinal = obsUsuario ? (detalleBs + " " + obsUsuario) : detalleBs;
+    }
+
+    const nuevaFila = [[
       fechaObj,
       datos.tipoGasto,
-      datos.monto,
+      montoUsd,
       datos.tipoPago,
-      datos.observaciones || ""
-    ];
+      obsFinal
+    ]];
 
-    // Insertar al final de la hoja
-    hojaGastos.appendRow(nuevaFila);
+    hojaGastos.getRange(hojaGastos.getLastRow() + 1, 1, 1, 5).setValues(nuevaFila);
+
+    const msgExito = (moneda === "BS")
+      ? ("Gasto de Bs. " + montoIngresado.toFixed(2) + " registrado como $" + montoUsd.toFixed(2) + " USD (Tasa " + tasaAplicada.toFixed(2) + ").")
+      : ("Gasto de $" + montoUsd.toFixed(2) + " USD guardado correctamente en la hoja 'Gastos'.");
 
     return {
       exito: true,
-      mensaje: "El gasto ha sido guardado correctamente en la hoja 'Gastos'."
+      mensaje: msgExito
     };
-
   } catch (error) {
-  return {
-    exito: false,
-    mensaje: "Ocurrió un error inesperado: " + error.toString()
-  };
+    return {
+      exito: false,
+      mensaje: "Ocurrió un error inesperado: " + error.toString()
+    };
+  } finally {
+    lock.releaseLock();
   }
 }
 
