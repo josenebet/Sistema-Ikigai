@@ -183,6 +183,68 @@ button:disabled {
   padding: 12px; 
   opacity: 0.8;
 }
+
+/* Botón y Modal de Alta Rápida de Nuevo Cliente */
+.btn-nuevo-cli {
+  width: auto;
+  height: 39px;
+  padding: 0 14px;
+  background: var(--ikigai-gold);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-family: 'Quicksand', sans-serif;
+  font-weight: 700;
+  font-size: 0.78rem;
+  letter-spacing: 0.3px;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn-nuevo-cli:hover:not(:disabled) {
+  background: #b9871b;
+  transform: translateY(-1px);
+}
+
+.modal-cli-overlay {
+  display: none;
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 1200;
+  align-items: center;
+  justify-content: center;
+}
+.modal-cli-card {
+  background: white;
+  width: 420px;
+  max-width: 92%;
+  padding: 22px;
+  border-radius: 14px;
+  border-top: 5px solid var(--ikigai-brown);
+  box-shadow: 0 15px 35px rgba(0,0,0,0.22);
+}
+.modal-cli-card h3 {
+  margin: 0 0 6px 0;
+  color: var(--ikigai-brown);
+  font-family: 'Quicksand', sans-serif;
+  font-size: 1.15rem;
+}
+.modal-cli-card input {
+  box-sizing: border-box;
+}
+.modal-cli-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+.modal-cli-actions button {
+  flex: 1;
+  padding: 11px;
+  font-size: 0.85rem;
+  letter-spacing: 0.4px;
+  border-radius: 8px;
+}
     </style>
   </head>
   <body>
@@ -200,14 +262,19 @@ button:disabled {
       </div>
 
       <!-- Cliente Section -->
-      <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 15px;">
+      <div style="display: grid; grid-template-columns: 1.85fr 0.85fr auto; gap: 12px; align-items: end;">
         <div class="form-group">
           <label><i class="fas fa-user"></i> Cliente</label>
-          <input list="listaClientes" id="txtCliente" oninput="validarCliente()" placeholder="Buscar cliente por nombre...">
+          <input list="listaClientes" id="txtCliente" oninput="validarCliente(false)" onchange="validarCliente(true)" placeholder="Buscar cliente por nombre..." style="box-sizing: border-box;">
         </div>
         <div class="form-group">
-          <label><i class="fas fa-id-card"></i> CI / RIF</label>
-          <input type="text" id="txtCI" class="readonly-field" readonly>
+          <label><i class="fas fa-id-card"></i> CI / RIF / Cód.</label>
+          <input type="text" id="txtCI" class="readonly-field" readonly style="box-sizing: border-box;">
+        </div>
+        <div class="form-group">
+          <button type="button" id="btnNuevoCliente" class="btn-nuevo-cli" onclick="abrirModalNuevoCliente()">
+            <i class="fas fa-user-plus"></i> + Nuevo Cliente
+          </button>
         </div>
       </div>
 
@@ -322,9 +389,44 @@ button:disabled {
       </datalist>
     </div>
 
+    <!-- Modal de Alta Rápida de Nuevo Cliente -->
+    <div id="modalNuevoCliente" class="modal-cli-overlay">
+      <div class="modal-cli-card">
+        <h3><i class="fas fa-user-plus"></i> Registrar Nuevo Cliente</h3>
+        <p style="margin:0 0 14px 0; font-size:12px; color:#666;">Se guardará en la hoja Clientes y quedará seleccionado en esta factura sin perder los productos cargados.</p>
+
+        <div class="form-group" style="margin-bottom:12px;">
+          <label for="ncNombre">Nombre o Referencia del Cliente *</label>
+          <input type="text" id="ncNombre" maxlength="80" placeholder="Ej: MARIA PEREZ o MARIA VECI">
+        </div>
+
+        <div class="form-group" style="margin-bottom:12px;">
+          <label for="ncCI">C.I. / RIF (Opcional)</label>
+          <input type="text" id="ncCI" maxlength="25" placeholder="Vacío = asigna código correlativo automático">
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div class="form-group" style="margin-bottom:4px;">
+            <label for="ncTelefono">Teléfono (Opcional)</label>
+            <input type="text" id="ncTelefono" maxlength="25" placeholder="Ej: 0414-1234567">
+          </div>
+          <div class="form-group" style="margin-bottom:4px;">
+            <label for="ncEmail">Correo (Opcional)</label>
+            <input type="email" id="ncEmail" maxlength="80" placeholder="correo@ejemplo.com">
+          </div>
+        </div>
+
+        <div class="modal-cli-actions">
+          <button type="button" id="btnCancelarNuevoCli" onclick="cerrarModalNuevoCliente()" style="background:#e2e8f0; color:#333;">Cancelar</button>
+          <button type="button" id="btnGuardarNuevoCli" onclick="guardarNuevoCliente()" style="background:var(--ikigai-brown); color:white;">Guardar Cliente</button>
+        </div>
+      </div>
+    </div>
+
     <script>
       document.getElementById('fechaActual').innerText = new Date().toLocaleDateString();
       let procesandoVenta = false;
+      let guardandoCliente = false;
 
       function parseNum(val) {
         if (val === undefined || val === null || val === "") return 0;
@@ -332,17 +434,148 @@ button:disabled {
         return isNaN(n) ? 0 : n;
       }
 
-      function validarCliente() {
-        const nombreInput = document.getElementById('txtCliente').value;
+      function normalizarTextoCli(txt) {
+        return (txt || "").toString()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toUpperCase()
+          .trim();
+      }
+
+      function validarCliente(normalizarInput) {
+        const inputEl = document.getElementById('txtCliente');
+        const nombreInput = inputEl.value;
+        const claveInput = normalizarTextoCli(nombreInput);
         const opciones = document.getElementById('listaClientes').options;
+
+        if (!claveInput) {
+          document.getElementById('txtCI').value = "";
+          return;
+        }
+
+        // 1. Coincidencia exacta directa
         for (let i = 0; i < opciones.length; i++) {
           if (opciones[i].value === nombreInput) {
             document.getElementById('txtCI').value = opciones[i].getAttribute('data-ci');
             return;
           }
         }
+
+        // 2. Coincidencia exacta sin distinguir mayúsculas/tildes
+        for (let i = 0; i < opciones.length; i++) {
+          if (normalizarTextoCli(opciones[i].value) === claveInput) {
+            document.getElementById('txtCI').value = opciones[i].getAttribute('data-ci');
+            if (normalizarInput) {
+              inputEl.value = opciones[i].value;
+            }
+            return;
+          }
+        }
+
         document.getElementById('txtCI').value = "";
       }
+
+      function abrirModalNuevoCliente() {
+        if (procesandoVenta || guardandoCliente) return;
+        const textoActual = document.getElementById('txtCliente').value.trim();
+        const ciActual = document.getElementById('txtCI').value.trim();
+
+        document.getElementById('ncNombre').value = (!ciActual && textoActual) ? textoActual.toUpperCase() : "";
+        document.getElementById('ncCI').value = "";
+        document.getElementById('ncTelefono').value = "";
+        document.getElementById('ncEmail').value = "";
+        document.getElementById('modalNuevoCliente').style.display = "flex";
+        setTimeout(() => document.getElementById('ncNombre').focus(), 60);
+      }
+
+      function cerrarModalNuevoCliente() {
+        if (guardandoCliente) return;
+        document.getElementById('modalNuevoCliente').style.display = "none";
+      }
+
+      function guardarNuevoCliente() {
+        if (guardandoCliente) return;
+        const nombre = document.getElementById('ncNombre').value.trim();
+        const ci = document.getElementById('ncCI').value.trim();
+        const telefono = document.getElementById('ncTelefono').value.trim();
+        const email = document.getElementById('ncEmail').value.trim();
+
+        if (nombre.length < 2) {
+          alert("Ingrese un nombre válido para el cliente (mínimo 2 caracteres).");
+          document.getElementById('ncNombre').focus();
+          return;
+        }
+
+        const btnGuardar = document.getElementById('btnGuardarNuevoCli');
+        const btnCancelar = document.getElementById('btnCancelarNuevoCli');
+        guardandoCliente = true;
+        btnGuardar.disabled = true;
+        btnCancelar.disabled = true;
+        btnGuardar.innerText = "Guardando...";
+
+        google.script.run
+          .withSuccessHandler(function(res) {
+            guardandoCliente = false;
+            btnGuardar.disabled = false;
+            btnCancelar.disabled = false;
+            btnGuardar.innerText = "Guardar Cliente";
+
+            if (!res || !res.exito || !res.cliente) {
+              alert((res && res.mensaje) ? res.mensaje : "No se pudo registrar el cliente.");
+              return;
+            }
+
+            const cli = res.cliente;
+            const datalist = document.getElementById('listaClientes');
+            const claveNuevo = normalizarTextoCli(cli.nombre);
+            let existeEnLista = false;
+
+            for (let i = 0; i < datalist.options.length; i++) {
+              if (normalizarTextoCli(datalist.options[i].value) === claveNuevo) {
+                datalist.options[i].setAttribute('data-ci', cli.ci);
+                existeEnLista = true;
+                break;
+              }
+            }
+
+            if (!existeEnLista) {
+              const opt = document.createElement('option');
+              opt.value = cli.nombre;
+              opt.setAttribute('data-ci', cli.ci);
+              datalist.appendChild(opt);
+            }
+
+            document.getElementById('txtCliente').value = cli.nombre;
+            document.getElementById('txtCI').value = cli.ci;
+            document.getElementById('modalNuevoCliente').style.display = "none";
+            alert(res.mensaje);
+          })
+          .withFailureHandler(function(err) {
+            guardandoCliente = false;
+            btnGuardar.disabled = false;
+            btnCancelar.disabled = false;
+            btnGuardar.innerText = "Guardar Cliente";
+            alert("Error al guardar cliente: " + (err && err.message ? err.message : err));
+          })
+          .registrarNuevoClienteRapido({
+            nombre: nombre,
+            ci: ci,
+            telefono: telefono,
+            email: email
+          });
+      }
+
+      ['ncNombre', 'ncCI', 'ncTelefono', 'ncEmail'].forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              guardarNuevoCliente();
+            }
+          });
+        }
+      });
 
       function actualizarDatosFila(elemento) {
         const nombreProd = elemento.value;
@@ -418,6 +651,7 @@ button:disabled {
         const btnReg = document.getElementById('btnRegistrar');
         const btnLimp = document.getElementById('btnLimpiar');
         const btnAdd = document.getElementById('btnAddLinea');
+        const btnNuevoCli = document.getElementById('btnNuevoCliente');
         if (btnReg) {
           btnReg.disabled = activo;
           btnReg.innerHTML = activo
@@ -426,6 +660,7 @@ button:disabled {
         }
         if (btnLimp) btnLimp.disabled = activo;
         if (btnAdd) btnAdd.disabled = activo;
+        if (btnNuevoCli) btnNuevoCli.disabled = activo;
       }
 
       function registrar() {
@@ -444,7 +679,12 @@ button:disabled {
         });
 
         if (articulos.length === 0) return alert("Seleccione al menos un producto con cantidad mayor a cero.");
-        if (!document.getElementById('txtCI').value) return alert("Seleccione un cliente válido de la lista.");
+        if (!document.getElementById('txtCI').value) {
+          validarCliente(true);
+        }
+        if (!document.getElementById('txtCI').value) {
+          return alert("Seleccione un cliente válido de la lista o regístrelo al instante con '+ Nuevo Cliente'.");
+        }
 
         const esMixto = document.getElementById('chkPagoMixto').checked;
         const tasa = parseNum(document.getElementById('tasaValor').value) || 1;

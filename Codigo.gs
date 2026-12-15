@@ -19,6 +19,8 @@ function onOpen() {  var ui = SpreadsheetApp.getUi();
       .addSeparator()
       .addItem('🔄 Reconciliar Cobranza y Ventas', 'reconciliarCobranzaYVentas')
       .addItem('🔧 Reparar Fórmulas de Productos', 'repararFormulasProductos')
+      .addItem('🧹 Estandarizar Hojas y Duplicados', 'estandarizarYMantenerHojas')
+      .addItem('🗄️ Archivar Ventas Históricas Cerradas', 'archivarVentasHistoricas')
       .addToUi();
 
   // EJECUCIÓN AUTOMÁTICA AL ABRIR:
@@ -136,19 +138,42 @@ function mostrarGestionAnulaciones() {
 function mostrarFormulario() {
   var htmlServ = HtmlService.createTemplateFromFile('Formulario');
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  
+
   var hojaProd = ss.getSheetByName("Productos");
-  // Carga Descripción (Col B) y Precio (Col C)
-  htmlServ.productos = (hojaProd && hojaProd.getLastRow() > 1)
-    ? hojaProd.getRange(2, 2, hojaProd.getLastRow() - 1, 2).getValues()
-    : [];
-  
+  var productosLimpios = [];
+  if (hojaProd && hojaProd.getLastRow() > 1) {
+    var rawProd = hojaProd.getRange(2, 2, hojaProd.getLastRow() - 1, 2).getValues();
+    for (var p = 0; p < rawProd.length; p++) {
+      var descP = rawProd[p][0] ? rawProd[p][0].toString().trim() : "";
+      if (descP) {
+        productosLimpios.push([descP, Math.round(parseMontoSeguro_(rawProd[p][1]) * 100) / 100]);
+      }
+    }
+  }
+  htmlServ.productos = productosLimpios;
+
   var hojaCli = ss.getSheetByName("Clientes");
-  // Carga CI (Col A) y Nombre (Col B)
-  htmlServ.clientes = (hojaCli && hojaCli.getLastRow() > 1)
-    ? hojaCli.getRange(2, 1, hojaCli.getLastRow() - 1, 2).getValues()
-    : [];
-  
+  var clientesLimpios = [];
+  if (hojaCli && hojaCli.getLastRow() > 1) {
+    var rawCli = hojaCli.getRange(2, 1, hojaCli.getLastRow() - 1, 2).getValues();
+    var mapaCli = {};
+    for (var c = 0; c < rawCli.length; c++) {
+      var nomC = rawCli[c][1] ? rawCli[c][1].toString().trim() : "";
+      if (!nomC) continue;
+      var claveC = normalizarClave_(nomC);
+      var ciRaw = (rawCli[c][0] !== null && rawCli[c][0] !== undefined) ? rawCli[c][0].toString().trim().replace(/\.0+$/, "") : "";
+      if (!mapaCli[claveC]) {
+        mapaCli[claveC] = [ciRaw, nomC];
+      } else if (!mapaCli[claveC][0] && ciRaw) {
+        mapaCli[claveC][0] = ciRaw;
+      }
+    }
+    clientesLimpios = Object.keys(mapaCli)
+      .map(function(k) { return mapaCli[k]; })
+      .sort(function(a, b) { return a[1].localeCompare(b[1]); });
+  }
+  htmlServ.clientes = clientesLimpios;
+
   // CORRELATIVO en B1 y TASA en B2
   var hojaSistema = ss.getSheetByName("Sistema");
   htmlServ.proximaFactura = hojaSistema.getRange("B1").getValue();
@@ -546,10 +571,15 @@ function mostrarConsultaCliente() {
 function buscarVentasCliente(filtros) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var hojaVentas = ss.getSheetByName("Ventas");
+  var hojaVentasHist = ss.getSheetByName("Ventas_Historico");
   var hojaCob = ss.getSheetByName("Cobranza");
   if (!hojaVentas) return [];
 
-  var datos = hojaVentas.getDataRange().getValues();
+  var datosActivos = hojaVentas.getDataRange().getValues();
+  var datosHist = (hojaVentasHist && hojaVentasHist.getLastRow() > 1)
+    ? hojaVentasHist.getRange(2, 1, hojaVentasHist.getLastRow() - 1, 11).getValues()
+    : [];
+  var datos = datosHist.length > 0 ? datosHist.concat(datosActivos) : datosActivos;
   var resultados = [];
 
   // Indexar saldos pendientes reales desde Cobranza por (Factura || Cliente)
@@ -825,7 +855,12 @@ function mostrarResumenVentas() {
 function obtenerDatosResumen(filtros) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var hojaVentas = ss.getSheetByName("Ventas");
-  var datos = hojaVentas.getDataRange().getValues();
+  var hojaVentasHist = ss.getSheetByName("Ventas_Historico");
+  var datosActivos = hojaVentas ? hojaVentas.getDataRange().getValues() : [];
+  var datosHist = (hojaVentasHist && hojaVentasHist.getLastRow() > 1)
+    ? hojaVentasHist.getRange(2, 1, hojaVentasHist.getLastRow() - 1, 11).getValues()
+    : [];
+  var datos = datosHist.length > 0 ? datosHist.concat(datosActivos) : datosActivos;
 
   var totales = {
     pagado: 0,
@@ -945,9 +980,14 @@ function sincronizarFacturasPagos() {
   var compras = hojaCompra.getDataRange().getValues();
   var pagosExistentes = hojaPagos.getDataRange().getValues();
   var facturasEnPagos = {};
+  var ultimaFilaRealPagos = 1;
   for (var p = 1; p < pagosExistentes.length; p++) {
     var idExist = normalizarFacturaId_(pagosExistentes[p][0]);
+    var provExist = pagosExistentes[p][1] ? pagosExistentes[p][1].toString().trim() : "";
     if (idExist) facturasEnPagos[idExist] = true;
+    if (idExist || provExist) {
+      ultimaFilaRealPagos = p + 1;
+    }
   }
 
   var resumenCompra = {};
@@ -1007,41 +1047,100 @@ function sincronizarFacturasPagos() {
   }
 
   if (nuevasFilasPagos.length > 0) {
-    hojaPagos.getRange(hojaPagos.getLastRow() + 1, 1, nuevasFilasPagos.length, 10).setValues(nuevasFilasPagos);
+    hojaPagos.getRange(ultimaFilaRealPagos + 1, 1, nuevasFilasPagos.length, 10).setValues(nuevasFilasPagos);
   }
 
   actualizarEstatusDias();
 }
 
+/**
+ * Actualiza en una sola operación en bloque (setValues) los saldos, estatus y días restantes
+ * de Pagos_proveedor, reduciendo el tiempo de ejecución en onOpen de ~20s a < 1s.
+ */
 function actualizarEstatusDias() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var hoja = ss.getSheetByName("Pagos_proveedor");
-  var datos = hoja.getDataRange().getValues();
+  if (!hoja || hoja.getLastRow() < 2) return;
+
+  var totalFilas = hoja.getLastRow();
+  var datos = hoja.getRange(1, 1, totalFilas, 8).getValues();
+  if (datos.length < 2) return;
+
   var hoy = new Date();
-  hoy.setHours(0,0,0,0);
+  hoy.setHours(0, 0, 0, 0);
+  var tHoy = hoy.getTime();
+
+  var bloqueEFGH = [];
+  var huboCambios = false;
 
   for (var i = 1; i < datos.length; i++) {
-    var fechaVenc = new Date(datos[i][6]); // Col G
-    var saldo = parseFloat(datos[i][4]) || 0; // Col E
-    
-    if (saldo < 0.01) { 
-      hoja.getRange(i + 1, 6).setValue("PAGADA");
-      hoja.getRange(i + 1, 5).setValue(0); // Limpia los decimales fantasma a 0 exacto
+    var fila = datos[i];
+    var idFac = normalizarFacturaId_(fila[0]);
+    var nomProv = fila[1] ? fila[1].toString().trim() : "";
+    var totalCompra = parseMontoSeguro_(fila[2]);
+
+    var colE_Orig = fila[4];
+    var colF_Orig = fila[5];
+    var colG_Orig = fila[6];
+    var colH_Orig = fila[7];
+
+    // Ignorar filas vacías al final (y limpiar residuos "PAGADA"/0 escritos por la versión anterior en filas en blanco)
+    if (!idFac && !nomProv && totalCompra <= 0) {
+      if (colE_Orig !== "" || colF_Orig !== "" || colH_Orig !== "") {
+        bloqueEFGH.push(["", "", colG_Orig, ""]);
+        huboCambios = true;
+      } else {
+        bloqueEFGH.push([colE_Orig, colF_Orig, colG_Orig, colH_Orig]);
+      }
       continue;
     }
 
-    var dif = fechaVenc.getTime() - hoy.getTime();
-    var dias = Math.ceil(dif / (1000 * 60 * 60 * 24));
-    
-    hoja.getRange(i + 1, 8).setValue(dias); // Col H (Días restantes)
-    
-    if (dias < 0) {
-      hoja.getRange(i + 1, 6).setValue("VENCIDA");
-    } else if (parseFloat(datos[i][3]) > 0.01) {
-      hoja.getRange(i + 1, 6).setValue("ABONADA");
-    } else {
-      hoja.getRange(i + 1, 6).setValue("PENDIENTE");
+    var estActualNorm = normalizarClave_(colF_Orig);
+    if (estActualNorm === "ANULADA") {
+      bloqueEFGH.push([0, "ANULADA", colG_Orig, ""]);
+      if (colE_Orig !== 0 || colF_Orig !== "ANULADA" || colH_Orig !== "") {
+        huboCambios = true;
+      }
+      continue;
     }
+
+    var abonado = parseMontoSeguro_(fila[3]);
+    var saldo = parseMontoSeguro_(colE_Orig);
+    var nuevoSaldo;
+    var nuevoEstatus;
+    var nuevosDias;
+
+    if (saldo < 0.01) {
+      nuevoSaldo = 0;
+      nuevoEstatus = "PAGADA";
+      nuevosDias = "";
+    } else {
+      nuevoSaldo = Math.round(saldo * 100) / 100;
+      var fVenc = (colG_Orig instanceof Date) ? colG_Orig : new Date(colG_Orig);
+      if (!isNaN(fVenc.getTime())) {
+        var vencSinHora = new Date(fVenc.getFullYear(), fVenc.getMonth(), fVenc.getDate());
+        nuevosDias = Math.ceil((vencSinHora.getTime() - tHoy) / 86400000);
+      } else {
+        nuevosDias = 0;
+      }
+
+      if (nuevosDias < 0) {
+        nuevoEstatus = "VENCIDA";
+      } else if (abonado > 0.01) {
+        nuevoEstatus = "ABONADA";
+      } else {
+        nuevoEstatus = "PENDIENTE";
+      }
+    }
+
+    if (colE_Orig !== nuevoSaldo || colF_Orig !== nuevoEstatus || colH_Orig !== nuevosDias) {
+      huboCambios = true;
+    }
+    bloqueEFGH.push([nuevoSaldo, nuevoEstatus, colG_Orig, nuevosDias]);
+  }
+
+  if (huboCambios && bloqueEFGH.length > 0) {
+    hoja.getRange(2, 5, bloqueEFGH.length, 4).setValues(bloqueEFGH);
   }
 }
 
@@ -1604,7 +1703,12 @@ function actualizarReporteCaja() {
     }
 
     const tasa = parseMontoSeguro_(hojaSistema.getRange("B2").getValue()) || 1;
-    const datosVentas = hojaVentas.getDataRange().getValues();
+    const hojaVentasHist = ss.getSheetByName("Ventas_Historico");
+    const datosVentasHist = (hojaVentasHist && hojaVentasHist.getLastRow() > 1)
+      ? hojaVentasHist.getRange(2, 1, hojaVentasHist.getLastRow() - 1, 11).getValues()
+      : [];
+    const datosVentasAct = hojaVentas.getDataRange().getValues();
+    const datosVentas = datosVentasHist.length > 0 ? datosVentasHist.concat(datosVentasAct) : datosVentasAct;
     const datosPagos = hojaPagos.getDataRange().getValues();
     const datosCobranza = hojaCobranza.getDataRange().getValues();
     let datosGastos = (hojaGastos && hojaGastos.getLastRow() > 0) ? hojaGastos.getDataRange().getValues() : [];
@@ -3292,6 +3396,499 @@ function reconciliarCobranzaYVentas() {
       "• Facturas sincronizadas en Ventas: " + (cantFacturasSinc + huerfanasMarcadas) + " (" + totalFilasVentasActualizadas + " líneas actualizadas)\n" +
       "• Registros saneados en Cobranza: " + cantFilasCob + "\n\n" +
       "Ahora Resumen de Ventas, Consulta de Clientes y Resumen de Deudores reflejan la deuda real sincronizada.",
+      ui.ButtonSet.OK
+    );
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ============================================================================
+// FASE 5: ALTA RÁPIDA DE CLIENTES, MANTENIMIENTO DE HOJAS Y ARCHIVO HISTÓRICO
+// ============================================================================
+
+/**
+ * Registra un nuevo cliente desde el formulario de Facturación sin perder la venta en curso.
+ * Previene duplicados por nombre o C.I./RIF, asigna código correlativo si no se indica C.I./RIF
+ * e inserta en la última fila real con datos de la hoja Clientes.
+ */
+function registrarNuevoClienteRapido(datos) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    const nombreLimpio = (datos && datos.nombre)
+      ? datos.nombre.toString().trim().toUpperCase().replace(/\s+/g, " ")
+      : "";
+    if (nombreLimpio.length < 2) {
+      return { exito: false, mensaje: "Ingrese un nombre válido para el cliente." };
+    }
+
+    const ciInput = (datos && datos.ci)
+      ? datos.ci.toString().trim().toUpperCase().replace(/\.0+$/, "")
+      : "";
+    const telInput = (datos && datos.telefono) ? datos.telefono.toString().trim() : "";
+    const emailInput = (datos && datos.email) ? datos.email.toString().trim() : "";
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let hojaCli = ss.getSheetByName("Clientes");
+    if (!hojaCli) {
+      hojaCli = ss.insertSheet("Clientes");
+      hojaCli.getRange(1, 1, 1, 4).setValues([["CI / RIF", "NOMBRE", "EMAIL", "TELEFONO"]]).setFontWeight("bold");
+    }
+
+    const totalFilas = Math.max(1, hojaCli.getLastRow());
+    const matriz = hojaCli.getRange(1, 1, totalFilas, 4).getValues();
+
+    // Asegurar encabezado A1 si estaba en blanco o con espacios
+    if (!matriz[0][0] || matriz[0][0].toString().trim() === "") {
+      hojaCli.getRange(1, 1).setValue("CI / RIF");
+    }
+
+    const claveNuevoNombre = normalizarClave_(nombreLimpio);
+    const claveNuevoCI = normalizarClave_(ciInput);
+    let ultimaFilaConDatos = 1;
+    let maxCodigoCorto = 0;
+
+    for (let i = 1; i < matriz.length; i++) {
+      const ciFilaRaw = (matriz[i][0] !== null && matriz[i][0] !== undefined)
+        ? matriz[i][0].toString().trim().replace(/\.0+$/, "")
+        : "";
+      const nomFilaRaw = matriz[i][1] ? matriz[i][1].toString().trim() : "";
+      const emailFilaRaw = matriz[i][2] ? matriz[i][2].toString().trim() : "";
+      const telFilaRaw = matriz[i][3] ? matriz[i][3].toString().trim() : "";
+
+      if (ciFilaRaw || nomFilaRaw || emailFilaRaw || telFilaRaw) {
+        ultimaFilaConDatos = i + 1;
+      } else {
+        continue;
+      }
+
+      // Calcular el mayor código interno corto (< 100000) para asignar el siguiente cuando no se indique cédula
+      if (/^\d+$/.test(ciFilaRaw)) {
+        const numCod = parseInt(ciFilaRaw, 10);
+        if (!isNaN(numCod) && numCod > 0 && numCod < 100000 && numCod > maxCodigoCorto) {
+          maxCodigoCorto = numCod;
+        }
+      }
+
+      const claveNomFila = normalizarClave_(nomFilaRaw);
+      if (claveNomFila && claveNomFila === claveNuevoNombre) {
+        let ciExistente = ciFilaRaw;
+        if (!ciExistente) {
+          ciExistente = String(ciInput || (maxCodigoCorto + 1));
+          hojaCli.getRange(i + 1, 1).setValue(ciExistente);
+        }
+        return {
+          exito: true,
+          yaExistia: true,
+          cliente: { ci: ciExistente, nombre: nomFilaRaw },
+          mensaje: "ℹ️ El cliente '" + nomFilaRaw + "' ya estaba registrado (Cód/CI: " + ciExistente + ") y fue seleccionado automáticamente."
+        };
+      }
+
+      if (claveNuevoCI && ciFilaRaw && normalizarClave_(ciFilaRaw) === claveNuevoCI) {
+        return {
+          exito: false,
+          mensaje: "La C.I. / RIF '" + ciInput + "' ya pertenece al cliente registrado '" + nomFilaRaw + "'."
+        };
+      }
+    }
+
+    const ciFinal = ciInput !== "" ? ciInput : String(maxCodigoCorto + 1);
+    const filaDestino = ultimaFilaConDatos + 1;
+
+    // Formatear Columna D (Teléfono) como texto plano '@' antes de escribir para evitar notación científica o error por '+'
+    hojaCli.getRange(filaDestino, 4).setNumberFormat("@");
+    const valorCiCelda = /^\d+$/.test(ciFinal) ? Number(ciFinal) : ciFinal;
+
+    hojaCli.getRange(filaDestino, 1, 1, 4).setValues([[
+      valorCiCelda,
+      nombreLimpio,
+      emailInput,
+      telInput
+    ]]);
+
+    SpreadsheetApp.flush();
+
+    return {
+      exito: true,
+      yaExistia: false,
+      cliente: { ci: String(ciFinal), nombre: nombreLimpio },
+      mensaje: "✅ Cliente '" + nombreLimpio + "' registrado con C.I./Cód: " + ciFinal + " y seleccionado para esta venta."
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Estandariza encabezados faltantes y consolida duplicados exactos en Nomb_Proveedores y Clientes
+ * solicitando confirmación explícita antes de escribir.
+ */
+function estandarizarYMantenerHojas() {
+  const ui = SpreadsheetApp.getUi();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    ui.alert("Operación en curso", "Otro proceso está modificando el documento. Intente de nuevo en unos segundos.", ui.ButtonSet.OK);
+    return;
+  }
+
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const hojaProd = ss.getSheetByName("Productos");
+    const hojaGastos = ss.getSheetByName("Gastos");
+    const hojaCli = ss.getSheetByName("Clientes");
+    const hojaNombProv = ss.getSheetByName("Nomb_Proveedores");
+
+    const encabezadosPorCorregir = [];
+    if (hojaProd && (!hojaProd.getRange("A1").getValue() || hojaProd.getRange("A1").getValue().toString().trim() === "")) {
+      encabezadosPorCorregir.push("Productos!A1 → 'CATEGORIA'");
+    }
+    if (hojaGastos && (!hojaGastos.getRange("A1").getValue() || hojaGastos.getRange("A1").getValue().toString().trim() === "")) {
+      encabezadosPorCorregir.push("Gastos!A1 → 'FECHA'");
+    }
+    let limpiarComaClientesG1 = false;
+    if (hojaCli) {
+      const a1Cli = hojaCli.getRange("A1").getValue();
+      if (!a1Cli || a1Cli.toString().trim() === "") {
+        encabezadosPorCorregir.push("Clientes!A1 → 'CI / RIF'");
+      }
+      const g1Cli = hojaCli.getRange("G1").getValue();
+      if (g1Cli && g1Cli.toString().trim() === ",") {
+        limpiarComaClientesG1 = true;
+        encabezadosPorCorregir.push("Clientes!G1 → limpiar coma suelta ','");
+      }
+    }
+
+    // Analizar duplicados en Nomb_Proveedores (ej. "Aceite de coco" en fila 1 y fila 49)
+    let provOriginalCount = 0;
+    const provUnicos = [];
+    const provDuplicados = [];
+    if (hojaNombProv && hojaNombProv.getLastRow() >= 1) {
+      const rawProv = hojaNombProv.getRange(1, 1, hojaNombProv.getLastRow(), 1).getValues();
+      const vistosProv = {};
+      for (let p = 0; p < rawProv.length; p++) {
+        const nomP = rawProv[p][0] ? rawProv[p][0].toString().trim() : "";
+        if (!nomP) continue;
+        provOriginalCount++;
+        const claveP = normalizarClave_(nomP);
+        if (claveP === "PROVEEDOR" || claveP === "PROVEEDORES") continue;
+        if (!vistosProv[claveP]) {
+          vistosProv[claveP] = true;
+          provUnicos.push([nomP]);
+        } else {
+          provDuplicados.push(nomP + " (fila " + (p + 1) + ")");
+        }
+      }
+    }
+
+    // Analizar nombres duplicados y filas vacías intermedias/finales en Clientes conservando todos sus datos
+    let cliDuplicadosCount = 0;
+    let cliFilasVaciasFin = 0;
+    const clientesConsolidados = [];
+    let totalFilasCliActual = 0;
+
+    if (hojaCli && hojaCli.getLastRow() >= 2) {
+      totalFilasCliActual = hojaCli.getLastRow();
+      const rawCli = hojaCli.getRange(2, 1, totalFilasCliActual - 1, 4).getValues();
+      const mapaIndicePorNombre = {};
+
+      for (let c = 0; c < rawCli.length; c++) {
+        const ciVal = (rawCli[c][0] !== null && rawCli[c][0] !== undefined) ? rawCli[c][0].toString().trim().replace(/\.0+$/, "") : "";
+        const nomVal = rawCli[c][1] ? rawCli[c][1].toString().trim().replace(/\s+/g, " ") : "";
+        const emailVal = rawCli[c][2] ? rawCli[c][2].toString().trim() : "";
+        const telVal = rawCli[c][3] ? rawCli[c][3].toString().trim() : "";
+
+        if (!ciVal && !nomVal && !emailVal && !telVal) {
+          cliFilasVaciasFin++;
+          continue;
+        }
+
+        const claveNom = normalizarClave_(nomVal);
+        if (claveNom && claveNom !== "CLIENTE" && mapaIndicePorNombre[claveNom] !== undefined) {
+          // Fusionar datos faltantes (teléfono/correo/CI) en el registro principal antes de descartar el duplicado
+          const regPrincipal = clientesConsolidados[mapaIndicePorNombre[claveNom]];
+          if (!regPrincipal[0] && ciVal) regPrincipal[0] = /^\d+$/.test(ciVal) ? Number(ciVal) : ciVal;
+          if (!regPrincipal[2] && emailVal) regPrincipal[2] = emailVal;
+          if (!regPrincipal[3] && telVal) regPrincipal[3] = telVal;
+          cliDuplicadosCount++;
+        } else {
+          if (claveNom && claveNom !== "CLIENTE") {
+            mapaIndicePorNombre[claveNom] = clientesConsolidados.length;
+          }
+          clientesConsolidados.push([
+            /^\d+$/.test(ciVal) ? Number(ciVal) : ciVal,
+            nomVal,
+            emailVal,
+            telVal
+          ]);
+        }
+      }
+    }
+
+    if (
+      encabezadosPorCorregir.length === 0 &&
+      provDuplicados.length === 0 &&
+      cliDuplicadosCount === 0 &&
+      cliFilasVaciasFin === 0
+    ) {
+      ui.alert("✅ Hojas Estandarizadas", "Todos los encabezados están completos y no se detectaron proveedores ni clientes duplicados.", ui.ButtonSet.OK);
+      return;
+    }
+
+    let resumen = "Diagnóstico de mantenimiento preventivo:\n\n";
+    resumen += "• Encabezados por completar/limpiar: " + encabezadosPorCorregir.length +
+      (encabezadosPorCorregir.length > 0 ? " (" + encabezadosPorCorregir.join(", ") + ")" : "") + "\n";
+    resumen += "• Proveedores duplicados en Nomb_Proveedores: " + provDuplicados.length +
+      (provDuplicados.length > 0 ? " (" + provDuplicados.join(", ") + ")" : "") + "\n";
+    resumen += "• Nombres duplicados en Clientes (fusionando su CI/teléfono/correo): " + cliDuplicadosCount + "\n";
+    resumen += "• Filas en blanco sobrantes en Clientes: " + cliFilasVaciasFin + "\n\n";
+    resumen += "¿Desea aplicar esta estandarización ahora?";
+
+    const resp = ui.alert("🧹 Estandarizar Hojas y Duplicados", resumen, ui.ButtonSet.YES_NO);
+    if (resp !== ui.Button.YES) return;
+
+    // 1. Aplicar encabezados
+    if (hojaProd && (!hojaProd.getRange("A1").getValue() || hojaProd.getRange("A1").getValue().toString().trim() === "")) {
+      hojaProd.getRange("A1").setValue("CATEGORIA");
+    }
+    if (hojaGastos && (!hojaGastos.getRange("A1").getValue() || hojaGastos.getRange("A1").getValue().toString().trim() === "")) {
+      hojaGastos.getRange("A1").setValue("FECHA");
+    }
+    if (hojaCli) {
+      const a1Cli = hojaCli.getRange("A1").getValue();
+      if (!a1Cli || a1Cli.toString().trim() === "") {
+        hojaCli.getRange("A1").setValue("CI / RIF");
+      }
+      if (limpiarComaClientesG1) {
+        hojaCli.getRange("G1").clearContent();
+      }
+    }
+
+    // 2. Limpiar duplicados en Nomb_Proveedores
+    if (provDuplicados.length > 0 && hojaNombProv) {
+      const maxProvRows = hojaNombProv.getLastRow();
+      hojaNombProv.getRange(1, 1, maxProvRows, 1).clearContent();
+      if (provUnicos.length > 0) {
+        hojaNombProv.getRange(1, 1, provUnicos.length, 1).setValues(provUnicos);
+      }
+    }
+
+    // 3. Consolidar Clientes sin duplicados ni huecos vacíos
+    if ((cliDuplicadosCount > 0 || cliFilasVaciasFin > 0) && hojaCli && clientesConsolidados.length > 0) {
+      hojaCli.getRange(2, 1, totalFilasCliActual - 1, 4).clearContent();
+      hojaCli.getRange(2, 4, clientesConsolidados.length, 1).setNumberFormat("@");
+      hojaCli.getRange(2, 1, clientesConsolidados.length, 4).setValues(clientesConsolidados);
+    }
+
+    // 4. Sincronizar Pagos_proveedor en bloque
+    actualizarEstatusDias();
+    SpreadsheetApp.flush();
+
+    ui.alert(
+      "✅ Mantenimiento Completado",
+      "• Encabezados corregidos: " + encabezadosPorCorregir.length + "\n" +
+      "• Proveedores duplicados eliminados: " + provDuplicados.length + "\n" +
+      "• Clientes duplicados consolidados: " + cliDuplicadosCount + " (Total clientes únicos activos: " + clientesConsolidados.length + ")",
+      ui.ButtonSet.OK
+    );
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Herramienta segura de escalabilidad para archivar en 'Ventas_Historico' las facturas cerradas
+ * (PAGADO o ANULADA en todas sus líneas y sin saldo pendiente en Cobranza) con más de 90 días de antigüedad.
+ * Reporte de Caja, Resumen de Ventas y Consulta de Clientes siguen leyendo Ventas_Historico automáticamente.
+ */
+function archivarVentasHistoricas() {
+  const ui = SpreadsheetApp.getUi();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    ui.alert("Operación en curso", "Otro proceso está modificando el documento. Intente de nuevo en unos segundos.", ui.ButtonSet.OK);
+    return;
+  }
+
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const hojaVentas = ss.getSheetByName("Ventas");
+    const hojaCob = ss.getSheetByName("Cobranza");
+
+    if (!hojaVentas || hojaVentas.getLastRow() < 1) {
+      ui.alert("Aviso", "La hoja 'Ventas' no tiene registros para evaluar.", ui.ButtonSet.OK);
+      return;
+    }
+
+    const datosVentas = hojaVentas.getDataRange().getValues();
+    const totalFilasActual = datosVentas.length;
+    const UMBRAL_RECOMENDADO = 30000;
+    const DIAS_RETENCION_ACTIVA = 90;
+
+    const fechaCorte = new Date();
+    fechaCorte.setHours(0, 0, 0, 0);
+    fechaCorte.setDate(fechaCorte.getDate() - DIAS_RETENCION_ACTIVA);
+    const tCorte = fechaCorte.getTime();
+    const fechaCorteStr = Utilities.formatDate(fechaCorte, "GMT-4", "dd/MM/yyyy");
+
+    // 1. Identificar cualquier factura con saldo abierto en Cobranza para protegerla al 100%
+    const facturasAbiertasCob = {};
+    if (hojaCob && hojaCob.getLastRow() >= 2) {
+      const datosCob = hojaCob.getDataRange().getValues();
+      for (let c = 1; c < datosCob.length; c++) {
+        const facC = normalizarFacturaId_(datosCob[c][1]);
+        if (!facC) continue;
+        const estC = normalizarClave_(datosCob[c][8]);
+        const salC = parseMontoSeguro_(datosCob[c][7]);
+        if ((estC !== "PAGADO" && estC !== "ANULADA") || salC > 0.01) {
+          facturasAbiertasCob[facC] = true;
+        }
+      }
+    }
+
+    // 2. Evaluar a nivel de factura completa (todas las líneas de una factura se mueven juntas o permanecen activas)
+    const estadoPorGrupo = {};
+    for (let i = 0; i < totalFilasActual; i++) {
+      const fila = datosVentas[i];
+      const facId = normalizarFacturaId_(fila[0]);
+      if (facId.toUpperCase() === "FACTURA" || facId.toUpperCase() === "# FACTURA") continue;
+
+      const cliNorm = normalizarClave_(fila[2]);
+      const grupoKey = (facId || ("SIN_ID_" + i)) + "||" + cliNorm;
+      if (!estadoPorGrupo[grupoKey]) {
+        estadoPorGrupo[grupoKey] = {
+          facId: facId,
+          archivable: true,
+          maxFecha: 0
+        };
+      }
+
+      const grp = estadoPorGrupo[grupoKey];
+      const fObj = (fila[1] instanceof Date) ? fila[1] : new Date(fila[1]);
+      const est = normalizarClave_(fila[8]);
+
+      if (isNaN(fObj.getTime())) {
+        grp.archivable = false;
+      } else if (fObj.getTime() > grp.maxFecha) {
+        grp.maxFecha = fObj.getTime();
+      }
+
+      if (est !== "PAGADO" && est !== "ANULADA") {
+        grp.archivable = false;
+      }
+      if (facId && facturasAbiertasCob[facId]) {
+        grp.archivable = false;
+      }
+      if (grp.maxFecha >= tCorte) {
+        grp.archivable = false;
+      }
+    }
+
+    const filasArchivar = [];
+    const filasMantener = [];
+    const facturasArchivadasMap = {};
+
+    for (let i = 0; i < totalFilasActual; i++) {
+      const fila = datosVentas[i];
+      const facId = normalizarFacturaId_(fila[0]);
+      if (facId.toUpperCase() === "FACTURA" || facId.toUpperCase() === "# FACTURA") continue;
+      if (!fila[0] && !fila[1] && !fila[2] && !fila[4]) continue;
+
+      const fila11 = [];
+      for (let col = 0; col < 11; col++) {
+        fila11.push(fila[col] !== undefined ? fila[col] : "");
+      }
+
+      const grupoKey = (facId || ("SIN_ID_" + i)) + "||" + normalizarClave_(fila[2]);
+      if (estadoPorGrupo[grupoKey] && estadoPorGrupo[grupoKey].archivable) {
+        filasArchivar.push(fila11);
+        facturasArchivadasMap[grupoKey] = true;
+      } else {
+        filasMantener.push(fila11);
+      }
+    }
+
+    const cantFacturasArchivar = Object.keys(facturasArchivadasMap).length;
+
+    if (filasArchivar.length === 0) {
+      ui.alert(
+        "🗄️ Sin Ventas Antiguas para Archivar",
+        "La hoja 'Ventas' tiene actualmente " + totalFilasActual + " filas (umbral recomendado: " + UMBRAL_RECOMENDADO + ").\n\n" +
+        "No hay facturas cerradas (PAGADO/ANULADA) anteriores al " + fechaCorteStr + " pendientes de archivar.",
+        ui.ButtonSet.OK
+      );
+      return;
+    }
+
+    const notaUmbral = (totalFilasActual < UMBRAL_RECOMENDADO)
+      ? ("Nota: 'Ventas' tiene " + totalFilasActual + " filas (aún por debajo de las " + UMBRAL_RECOMENDADO + " recomendadas, por lo que archivar ahora es opcional).\n\n")
+      : ("Atención: 'Ventas' alcanzó " + totalFilasActual + " filas (superó el umbral recomendado de " + UMBRAL_RECOMENDADO + " filas).\n\n");
+
+    const msgDiag =
+      notaUmbral +
+      "Resumen del archivado seguro (> " + DIAS_RETENCION_ACTIVA + " días, anteriores al " + fechaCorteStr + "):\n" +
+      "• Líneas cerradas que pasarán a 'Ventas_Historico': " + filasArchivar.length + " (" + cantFacturasArchivar + " facturas)\n" +
+      "• Líneas recientes o a CRÉDITO que permanecerán en 'Ventas': " + filasMantener.length + "\n\n" +
+      "Nota contable: Reporte de Caja, Resumen de Ventas y Consulta de Clientes seguirán incluyendo 'Ventas_Historico' automáticamente.\n\n" +
+      "¿Confirma mover estas " + filasArchivar.length + " líneas históricas a 'Ventas_Historico'?";
+
+    const resp1 = ui.alert("🗄️ Archivar Ventas Históricas Cerradas", msgDiag, ui.ButtonSet.YES_NO);
+    if (resp1 !== ui.Button.YES) return;
+
+    // 3. Preparar hoja Ventas_Historico y copiar primero todas las filas a archivar
+    let hojaHist = ss.getSheetByName("Ventas_Historico");
+    if (!hojaHist) {
+      hojaHist = ss.insertSheet("Ventas_Historico");
+      hojaHist.getRange(1, 1, 1, 11).setValues([[
+        "FACTURA",
+        "FECHA",
+        "CLIENTE",
+        "CI / RIF",
+        "PRODUCTO",
+        "CANTIDAD",
+        "PRECIO UNIT ($)",
+        "SUBTOTAL ($)",
+        "ESTADO",
+        "METODO DE PAGO",
+        "OBSERVACION"
+      ]])
+      .setFontWeight("bold")
+      .setBackground("#5C230E")
+      .setFontColor("white");
+    }
+
+    const filasHistAntes = Math.max(1, hojaHist.getLastRow());
+    hojaHist.getRange(filasHistAntes + 1, 1, filasArchivar.length, 11).setValues(filasArchivar);
+    SpreadsheetApp.flush();
+
+    // Verificación estricta de integridad antes de limpiar las filas archivadas en Ventas
+    const filasHistDespues = hojaHist.getLastRow();
+    if (filasHistDespues < filasHistAntes + filasArchivar.length) {
+      throw new Error("Verificación de seguridad detenida: 'Ventas_Historico' no confirmó el total de filas copiadas. 'Ventas' no fue modificada.");
+    }
+
+    // 4. Actualizar hoja Ventas conservando las ventas recientes y la totalidad de créditos abiertos
+    const maxColsVentas = Math.max(11, hojaVentas.getLastColumn());
+    hojaVentas.getRange(1, 1, hojaVentas.getLastRow(), maxColsVentas).clearContent();
+    if (filasMantener.length > 0) {
+      hojaVentas.getRange(1, 1, filasMantener.length, 11).setValues(filasMantener);
+    }
+
+    // Eliminar filas vacías excedentes para liberar celdas del límite de Google Sheets (dejando margen de 100 filas)
+    const maxFilasHoja = hojaVentas.getMaxRows();
+    const filaCorteBorrado = Math.max(100, filasMantener.length + 100);
+    if (maxFilasHoja > filaCorteBorrado) {
+      hojaVentas.deleteRows(filaCorteBorrado + 1, maxFilasHoja - filaCorteBorrado);
+    }
+
+    SpreadsheetApp.flush();
+
+    ui.alert(
+      "✅ Archivado Histórico Completado",
+      "• Líneas respaldadas en 'Ventas_Historico': " + filasArchivar.length + " (" + cantFacturasArchivar + " facturas cerradas)\n" +
+      "• Líneas activas actuales en 'Ventas': " + filasMantener.length + "\n\n" +
+      "Todos los saldos de Reporte de Caja e historiales de clientes permanecen intactos.",
       ui.ButtonSet.OK
     );
   } finally {
