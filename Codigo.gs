@@ -122,11 +122,11 @@ function mostrarGestionAnulaciones() {
     // Creamos la interfaz desde el archivo HTML
     var uiHtml = HtmlService.createTemplateFromFile('GestionAnulaciones')
         .evaluate()
-        .setWidth(850)
-        .setHeight(650)
+        .setWidth(960)
+        .setHeight(700)
         .setSandboxMode(HtmlService.SandboxMode.IFRAME); // Asegura compatibilidad moderna
         
-    SpreadsheetApp.getUi().showModalDialog(uiHtml, 'Gestion de Facturas');
+    SpreadsheetApp.getUi().showModalDialog(uiHtml, 'Gestión y Anulación de Facturas');
   } catch (e) {
     Logger.log('Error al abrir: ' + e.toString());
     SpreadsheetApp.getUi().alert('Error al abrir el formulario: ' + e.message);
@@ -581,7 +581,10 @@ function buscarVentasCliente(filtros) {
   }
 
   var fClienteNorm = normalizarClave_(filtros.cliente);
-  var fFacNorm = normalizarFacturaId_(filtros.numFactura);
+  var rawFacFiltro = (filtros.numFactura || "").toString().replace(/^#\s*/, "").trim();
+  var fFacNorm = normalizarFacturaId_(rawFacFiltro);
+
+  var ultimaFilaPorPar = {};
 
   // Empieza desde i = 0 porque Ventas no tiene fila de encabezado
   for (var i = 0; i < datos.length; i++) {
@@ -599,7 +602,7 @@ function buscarVentasCliente(filtros) {
     var cliNorm = normalizarClave_(cliOriginal);
 
     var cumpleNombre = fClienteNorm ? (cliNorm === fClienteNorm || cliNorm.indexOf(fClienteNorm) !== -1) : true;
-    var cumpleFactura = fFacNorm ? (facNorm === fFacNorm) : true;
+    var cumpleFactura = fFacNorm ? (facNorm.toLowerCase() === fFacNorm.toLowerCase()) : true;
     var cumpleInicio = tInicio !== null ? (fechaValida && fechaVenta >= tInicio) : true;
     var cumpleFin = tFin !== null ? (fechaValida && fechaVenta <= tFin) : true;
 
@@ -608,18 +611,37 @@ function buscarVentasCliente(filtros) {
       var estatusUpper = fila[8] ? fila[8].toString().trim().toUpperCase() : "";
       var totalLinea = Math.round(parseMontoSeguro_(fila[7]) * 100) / 100;
 
+      ultimaFilaPorPar[parKey] = i;
+
       resultados.push({
+        _idxFila: i,
+        _parKey: parKey,
         factura: facNorm || (facRaw !== null && facRaw !== undefined ? facRaw.toString() : ""),
         fecha: fechaValida ? Utilities.formatDate(fObj, "GMT-4", "dd/MM/yyyy") : "",
         cliente: cliOriginal,
         producto: fila[4] ? fila[4].toString() : "",
         cantidad: parseMontoSeguro_(fila[5]) || fila[5],
         total: totalLinea,
+        metodo: fila[9] ? fila[9].toString().trim() : "",
         estatus: estatusUpper,
         saldoFactura: Object.prototype.hasOwnProperty.call(saldosCobPorPar, parKey) ? saldosCobPorPar[parKey] : null
       });
     }
   }
+
+  // Ordenar mostrando las facturas más recientes primero y conservando el orden interno de sus líneas
+  resultados.sort(function(a, b) {
+    var maxA = ultimaFilaPorPar[a._parKey] || 0;
+    var maxB = ultimaFilaPorPar[b._parKey] || 0;
+    if (maxB !== maxA) return maxB - maxA;
+    return a._idxFila - b._idxFila;
+  });
+
+  resultados.forEach(function(r) {
+    delete r._idxFila;
+    delete r._parKey;
+  });
+
   return resultados;
 }
 
@@ -1971,111 +1993,454 @@ function registrarCierreCaja(datos) {
 function buscarFacturasVentas(filtros) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const hoja = ss.getSheetByName("Ventas");
+  if (!hoja || hoja.getLastRow() < 1) return [];
+
   const datos = hoja.getDataRange().getValues();
-  const resultados = [];
-  
-  // Normalizar filtros
-  const fNum = filtros.num.toString().toLowerCase();
-  const fCliente = filtros.cliente.toString().toLowerCase();
-  const fFecha = filtros.fecha; // Viene en formato YYYY-MM-DD del input date
+  if (!datos || datos.length === 0) return [];
 
-  const facturasProcesadas = {};
+  const rawNum = ((filtros && filtros.num) || "").toString().replace(/^#\s*/, "").trim();
+  const fNum = normalizarFacturaId_(rawNum).toLowerCase();
+  const fCliente = normalizarClave_(filtros && filtros.cliente);
+  const fFecha = (filtros && filtros.fecha) ? filtros.fecha.toString().trim() : "";
+  const fEstatus = normalizarClave_(filtros && filtros.estatus);
+  const modoUltimas = Boolean(filtros && filtros.ultimas);
+  const limiteUltimas = Number((filtros && filtros.limite) || 30);
 
-  for (let i = 1; i < datos.length; i++) {
-    const num = datos[i][0].toString();
-    const fechaOriginal = new Date(datos[i][1]);
-    const fechaISO = fechaOriginal.toISOString().split('T')[0]; // Convertir a YYYY-MM-DD
-    const cliente = datos[i][2].toString().toLowerCase();
-    
-    // Lógica de filtrado: Si el filtro tiene algo, debe coincidir. Si está vacío, pasa el test.
-    const matchNum = fNum === "" || num.includes(fNum);
-    const matchCliente = fCliente === "" || cliente.includes(fCliente);
-    const matchFecha = fFecha === "" || fechaISO === fFecha;
+  // Modo rápido: últimas N facturas emitidas (recorre de abajo hacia arriba sin procesar las 19,000+ filas)
+  if (modoUltimas && !fNum && !fCliente && !fFecha) {
+    const mapaRecientes = {};
+    const ordenClaves = [];
 
-    if (matchNum && matchCliente && matchFecha && !facturasProcesadas[num]) {
-      resultados.push({ 
-        num: num, 
-        fecha: Utilities.formatDate(fechaOriginal, "GMT-4", "dd/MM/yyyy"), 
-        cliente: datos[i][2], 
-        total: datos[i][7], 
-        estatus: datos[i][8] 
+    for (let i = datos.length - 1; i >= 0; i--) {
+      const fila = datos[i];
+      const facNorm = normalizarFacturaId_(fila[0]);
+      if (!facNorm || facNorm.toUpperCase() === "FACTURA" || facNorm.toUpperCase() === "# FACTURA") continue;
+
+      const cliOrig = fila[2] ? fila[2].toString().trim() : "";
+      const cliNorm = normalizarClave_(cliOrig);
+      const parKey = facNorm + "||" + cliNorm;
+
+      if (!mapaRecientes[parKey]) {
+        // Si ya completamos limiteUltimas facturas distintas y todavía no habíamos abierto esta nueva clave,
+        // solo cortamos cuando estemos seguros de haber cerrado las anteriores (correlativos contiguos)
+        if (ordenClaves.length >= limiteUltimas + 5) {
+          break;
+        }
+        const fObj = (fila[1] instanceof Date) ? fila[1] : new Date(fila[1]);
+        const fechaValida = !isNaN(fObj.getTime());
+        mapaRecientes[parKey] = {
+          num: facNorm,
+          fecha: fechaValida ? Utilities.formatDate(fObj, "GMT-4", "dd/MM/yyyy") : "",
+          cliente: cliOrig,
+          total: 0,
+          itemsCount: 0,
+          metodo: fila[9] ? fila[9].toString().trim() : "",
+          tieneCredito: false,
+          tienePagado: false,
+          todasAnuladas: true,
+          maxFilaIdx: i
+        };
+        ordenClaves.push(parKey);
+      }
+
+      const acc = mapaRecientes[parKey];
+      acc.total += parseMontoSeguro_(fila[7]);
+      acc.itemsCount++;
+      if (!acc.metodo && fila[9]) acc.metodo = fila[9].toString().trim();
+
+      const estLinea = normalizarClave_(fila[8]);
+      if (estLinea !== "ANULADA") {
+        acc.todasAnuladas = false;
+        if (estLinea === "CREDITO") acc.tieneCredito = true;
+        else acc.tienePagado = true;
+      }
+    }
+
+    const salidaRecientes = [];
+    for (let k = 0; k < ordenClaves.length; k++) {
+      const item = mapaRecientes[ordenClaves[k]];
+      const estatusFinal = item.todasAnuladas ? "ANULADA" : (item.tieneCredito ? "CREDITO" : "PAGADO");
+      if (fEstatus && normalizarClave_(estatusFinal) !== fEstatus) continue;
+      salidaRecientes.push({
+        num: item.num,
+        fecha: item.fecha,
+        cliente: item.cliente,
+        total: Math.round(item.total * 100) / 100,
+        estatus: estatusFinal,
+        metodo: item.metodo,
+        itemsCount: item.itemsCount
       });
-      facturasProcesadas[num] = true;
+      if (salidaRecientes.length >= limiteUltimas) break;
+    }
+    return salidaRecientes;
+  }
+
+  // Si no se ingresó ningún filtro, evitar volcar miles de facturas al navegador
+  if (!fNum && !fCliente && !fFecha && !fEstatus) {
+    return [];
+  }
+
+  const mapaExacto = {};
+  const mapaParcial = {};
+
+  // Recorre desde i = 0 porque la hoja Ventas no tiene fila de encabezado
+  for (let i = 0; i < datos.length; i++) {
+    const fila = datos[i];
+    const facNorm = normalizarFacturaId_(fila[0]);
+    if (!facNorm || facNorm.toUpperCase() === "FACTURA" || facNorm.toUpperCase() === "# FACTURA") continue;
+
+    const facLower = facNorm.toLowerCase();
+    const esNumExacto = !fNum || (facLower === fNum);
+    const esNumParcial = fNum && !esNumExacto && (facLower.indexOf(fNum) !== -1);
+    if (!esNumExacto && !esNumParcial) continue;
+
+    const cliOrig = fila[2] ? fila[2].toString().trim() : "";
+    const cliNorm = normalizarClave_(cliOrig);
+    if (fCliente && cliNorm.indexOf(fCliente) === -1) continue;
+
+    const fObj = (fila[1] instanceof Date) ? fila[1] : new Date(fila[1]);
+    const fechaValida = !isNaN(fObj.getTime());
+    const fechaISO = fechaValida ? Utilities.formatDate(fObj, "GMT-4", "yyyy-MM-dd") : "";
+    if (fFecha && fechaISO !== fFecha) continue;
+
+    const destinoMapa = esNumExacto ? mapaExacto : mapaParcial;
+    const parKey = facNorm + "||" + cliNorm;
+
+    if (!destinoMapa[parKey]) {
+      destinoMapa[parKey] = {
+        num: facNorm,
+        fecha: fechaValida ? Utilities.formatDate(fObj, "GMT-4", "dd/MM/yyyy") : "",
+        cliente: cliOrig,
+        total: 0,
+        itemsCount: 0,
+        metodo: fila[9] ? fila[9].toString().trim() : "",
+        tieneCredito: false,
+        tienePagado: false,
+        todasAnuladas: true,
+        maxFilaIdx: i
+      };
+    }
+
+    const reg = destinoMapa[parKey];
+    reg.total += parseMontoSeguro_(fila[7]);
+    reg.itemsCount++;
+    if (i > reg.maxFilaIdx) reg.maxFilaIdx = i;
+    if (!reg.metodo && fila[9]) reg.metodo = fila[9].toString().trim();
+
+    const estLinea = normalizarClave_(fila[8]);
+    if (estLinea !== "ANULADA") {
+      reg.todasAnuladas = false;
+      if (estLinea === "CREDITO") reg.tieneCredito = true;
+      else reg.tienePagado = true;
     }
   }
-  return resultados;
+
+  // Priorizar coincidencia exacta de N° Factura; si no existe, usar coincidencias parciales
+  const clavesExactas = Object.keys(mapaExacto);
+  const mapaElegido = clavesExactas.length > 0 ? mapaExacto : mapaParcial;
+
+  const lista = [];
+  Object.keys(mapaElegido).forEach(function(k) {
+    const item = mapaElegido[k];
+    const estatusFinal = item.todasAnuladas ? "ANULADA" : (item.tieneCredito ? "CREDITO" : "PAGADO");
+    if (fEstatus && normalizarClave_(estatusFinal) !== fEstatus) return;
+    lista.push({
+      num: item.num,
+      fecha: item.fecha,
+      cliente: item.cliente,
+      total: Math.round(item.total * 100) / 100,
+      estatus: estatusFinal,
+      metodo: item.metodo,
+      itemsCount: item.itemsCount,
+      _orden: item.maxFilaIdx
+    });
+  });
+
+  // Ordenar de más reciente a más antigua y limitar a 250 para mantener la tabla ágil
+  lista.sort(function(a, b) { return b._orden - a._orden; });
+  return lista.slice(0, 250).map(function(x) {
+    delete x._orden;
+    return x;
+  });
 }
 
-function obtenerDetalleFactura(numFactura) {
+function obtenerDetalleFactura(numFactura, cliente) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const hoja = ss.getSheetByName("Ventas");
+  const hojaCob = ss.getSheetByName("Cobranza");
+  if (!hoja || hoja.getLastRow() < 1) {
+    return { items: [], total: 0, metodo: "", obs: "", abonadoCobranza: 0, saldoCobranza: 0 };
+  }
+
+  const facId = normalizarFacturaId_((numFactura || "").toString().replace(/^#\s*/, ""));
+  const cliNorm = normalizarClave_(cliente);
   const datos = hoja.getDataRange().getValues();
-  return datos.filter(fila => fila[0].toString() === numFactura.toString())
-              .map(fila => ({ producto: fila[4], cant: fila[5], precio: fila[6] }));
+
+  let filasCoincidentes = [];
+  const todasPorFac = [];
+
+  for (let i = 0; i < datos.length; i++) {
+    if (normalizarFacturaId_(datos[i][0]) !== facId) continue;
+    todasPorFac.push(datos[i]);
+    if (!cliNorm || normalizarClave_(datos[i][2]) === cliNorm) {
+      filasCoincidentes.push(datos[i]);
+    }
+  }
+
+  if (filasCoincidentes.length === 0 && todasPorFac.length > 0 && !cliNorm) {
+    filasCoincidentes = todasPorFac;
+  }
+
+  let totalFactura = 0;
+  let metodo = "";
+  let obs = "";
+
+  const items = filasCoincidentes.map(function(fila) {
+    const cant = Math.round(parseMontoSeguro_(fila[5]) * 10000) / 10000;
+    const precio = Math.round(parseMontoSeguro_(fila[6]) * 100) / 100;
+    const subCol = parseMontoSeguro_(fila[7]);
+    const subtotal = Math.round((subCol > 0 ? subCol : (cant * precio)) * 100) / 100;
+    totalFactura += subtotal;
+    if (!metodo && fila[9]) metodo = fila[9].toString().trim();
+    if (!obs && fila[10]) obs = fila[10].toString().trim();
+
+    return {
+      producto: fila[4] ? fila[4].toString().trim() : "",
+      cant: cant,
+      precio: precio,
+      subtotal: subtotal,
+      estatus: fila[8] ? fila[8].toString().trim().toUpperCase() : ""
+    };
+  });
+
+  // Consultar si existe registro o abonos previos en Cobranza
+  let abonadoCobranza = 0;
+  let saldoCobranza = 0;
+  let estatusCobranza = "";
+  if (hojaCob && hojaCob.getLastRow() > 1) {
+    const datosCob = hojaCob.getDataRange().getValues();
+    for (let c = 1; c < datosCob.length; c++) {
+      if (normalizarFacturaId_(datosCob[c][1]) !== facId) continue;
+      if (cliNorm && normalizarClave_(datosCob[c][3]) !== cliNorm) continue;
+      const estC = normalizarClave_(datosCob[c][8]);
+      if (estC === "ANULADA") {
+        if (!estatusCobranza) estatusCobranza = "ANULADA";
+        continue;
+      }
+      abonadoCobranza += parseMontoSeguro_(datosCob[c][6]);
+      saldoCobranza += Math.max(0, parseMontoSeguro_(datosCob[c][7]));
+      estatusCobranza = datosCob[c][8] ? datosCob[c][8].toString().trim().toUpperCase() : "PENDIENTE";
+    }
+  }
+
+  return {
+    items: items,
+    total: Math.round(totalFactura * 100) / 100,
+    metodo: metodo,
+    obs: obs,
+    abonadoCobranza: Math.round(abonadoCobranza * 100) / 100,
+    saldoCobranza: Math.round(saldoCobranza * 100) / 100,
+    estatusCobranza: estatusCobranza
+  };
 }
 
-function ejecutarAnulacionIntegral(numFactura) {
+function ejecutarAnulacionIntegral(numFactura, cliente, motivo) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
   try {
+    const facId = normalizarFacturaId_((numFactura || "").toString().replace(/^#\s*/, ""));
+    if (!facId) {
+      throw new Error("Número de factura inválido.");
+    }
+
+    const cliNorm = normalizarClave_(cliente);
+    const motivoLimpio = (motivo || "").toString().trim();
+    const fechaStr = Utilities.formatDate(new Date(), "GMT-4", "dd/MM/yyyy");
+    const selloAnulacion = "[ANULADA " + fechaStr + (motivoLimpio ? ": " + motivoLimpio : "") + "]";
+
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const hojaVentas = ss.getSheetByName("Ventas");
     const hojaProd = ss.getSheetByName("Productos");
     const hojaCob = ss.getSheetByName("Cobranza");
-    
-    const datosVentas = hojaVentas.getDataRange().getValues();
-    const itemsParaRevertir = [];
 
-    // 1. Identificar items y marcar como ANULADA en Ventas
-    for (let i = 1; i < datosVentas.length; i++) {
-      if (datosVentas[i][0].toString() === numFactura.toString()) {
-        if(datosVentas[i][8] === "ANULADA") throw new Error("La factura ya se encuentra anulada.");
-        
-        hojaVentas.getRange(i + 1, 9).setValue("ANULADA"); // Columna I
-        itemsParaRevertir.push({ nombre: datosVentas[i][4], cantidad: parseFloat(datosVentas[i][5].toString().replace(',','.')) });
+    if (!hojaVentas || !hojaProd) {
+      throw new Error("No se encontraron las hojas 'Ventas' o 'Productos'.");
+    }
+
+    const datosVentas = hojaVentas.getDataRange().getValues();
+    const indicesFactura = [];
+    const clientesDetectados = {};
+
+    // 1. Localizar todas las líneas de la factura desde i = 0 (Ventas no tiene encabezado)
+    for (let i = 0; i < datosVentas.length; i++) {
+      if (normalizarFacturaId_(datosVentas[i][0]) !== facId) continue;
+      const cFilaOrig = datosVentas[i][2] ? datosVentas[i][2].toString().trim() : "";
+      const cFilaNorm = normalizarClave_(cFilaOrig);
+      clientesDetectados[cFilaNorm] = cFilaOrig;
+
+      if (!cliNorm || cFilaNorm === cliNorm) {
+        indicesFactura.push(i);
       }
     }
 
-    // 2. Revertir Stock en Productos
-    const stockData = hojaProd.getDataRange().getValues();
-    itemsParaRevertir.forEach(item => {
-      for (let j = 1; j < stockData.length; j++) {
-        if (stockData[j][1].toString().trim().toUpperCase() === item.nombre.toString().trim().toUpperCase()) {
-          const stockActual = parseFloat(stockData[j][3]) || 0;
-          hojaProd.getRange(j + 1, 4).setValue(stockActual + item.cantidad);
-          break;
+    if (!cliNorm && Object.keys(clientesDetectados).length > 1) {
+      throw new Error("Existen múltiples clientes históricos con el correlativo #" + facId + ". Seleccione la fila específica del cliente.");
+    }
+
+    if (indicesFactura.length === 0) {
+      throw new Error("No se encontró la factura #" + facId + " en la hoja Ventas.");
+    }
+
+    // Verificar si ya está completamente anulada y acumular cantidades a revertir por producto en memoria
+    const cantPorProducto = {};
+    let lineasActivas = 0;
+    let totalUnidadesRevertidas = 0;
+    let minIdx = indicesFactura[0];
+    let maxIdx = indicesFactura[0];
+    let clienteResuelto = cliente ? cliente.toString().trim() : "";
+
+    indicesFactura.forEach(function(idx) {
+      if (idx < minIdx) minIdx = idx;
+      if (idx > maxIdx) maxIdx = idx;
+      if (!clienteResuelto && datosVentas[idx][2]) {
+        clienteResuelto = datosVentas[idx][2].toString().trim();
+      }
+
+      const estActual = normalizarClave_(datosVentas[idx][8]);
+      if (estActual !== "ANULADA") {
+        lineasActivas++;
+        const nomProdOrig = datosVentas[idx][4] ? datosVentas[idx][4].toString().trim() : "";
+        const claveProd = normalizarClave_(nomProdOrig);
+        const cant = parseMontoSeguro_(datosVentas[idx][5]);
+
+        if (claveProd && cant > 0) {
+          if (!cantPorProducto[claveProd]) {
+            cantPorProducto[claveProd] = { nombre: nomProdOrig, cantidad: 0 };
+          }
+          cantPorProducto[claveProd].cantidad = Math.round((cantPorProducto[claveProd].cantidad + cant) * 10000) / 10000;
+          totalUnidadesRevertidas = Math.round((totalUnidadesRevertidas + cant) * 10000) / 10000;
         }
       }
     });
 
-    // 3. Limpiar Deuda en Cobranza (si existe)
-    const datosCob = hojaCob.getDataRange().getValues();
-    for (let k = 1; k < datosCob.length; k++) {
-      if (datosCob[k][1].toString() === numFactura.toString()) {
-        hojaCob.getRange(k + 1, 8).setValue(0); // Saldo a 0
-        hojaCob.getRange(k + 1, 9).setValue("ANULADA"); // Estatus PENDIENTE -> ANULADA
+    if (lineasActivas === 0) {
+      throw new Error("La factura #" + facId + " ya se encuentra anulada.");
+    }
+
+    // Actualizar Ventas en un solo bloque sobre el rango [minIdx..maxIdx], Columnas I..K (9..11)
+    const numFilasBloque = maxIdx - minIdx + 1;
+    const rangoIJK = hojaVentas.getRange(minIdx + 1, 9, numFilasBloque, 3);
+    const valoresIJK = rangoIJK.getValues();
+
+    indicesFactura.forEach(function(idx) {
+      const offset = idx - minIdx;
+      valoresIJK[offset][0] = "ANULADA"; // Col I: Estado
+      const obsAnt = valoresIJK[offset][2] ? valoresIJK[offset][2].toString().trim() : "";
+      if (obsAnt.indexOf("[ANULADA") === -1) {
+        valoresIJK[offset][2] = obsAnt ? (obsAnt + " " + selloAnulacion) : selloAnulacion;
+      }
+    });
+    rangoIJK.setValues(valoresIJK);
+
+    // 2. Revertir Stock en Productos en memoria y escribir SOLO Columna D (Stock) sin tocar fórmulas de precios
+    const clavesProdARevertir = Object.keys(cantPorProducto);
+    let productosActualizados = 0;
+    const productosNoEncontrados = [];
+
+    if (clavesProdARevertir.length > 0 && hojaProd.getLastRow() >= 2) {
+      const numFilasProd = hojaProd.getLastRow() - 1;
+      const colDescripciones = hojaProd.getRange(2, 2, numFilasProd, 1).getValues();
+      const colStocks = hojaProd.getRange(2, 4, numFilasProd, 1).getValues();
+      const mapaFilaPorProd = {};
+
+      for (let j = 0; j < numFilasProd; j++) {
+        const descClave = normalizarClave_(colDescripciones[j][0]);
+        if (descClave && mapaFilaPorProd[descClave] === undefined) {
+          mapaFilaPorProd[descClave] = j;
+        }
+      }
+
+      let huboCambioStock = false;
+      clavesProdARevertir.forEach(function(cp) {
+        const infoItem = cantPorProducto[cp];
+        const idxProd = mapaFilaPorProd[cp];
+        if (idxProd !== undefined) {
+          const stockActual = parseMontoSeguro_(colStocks[idxProd][0]);
+          colStocks[idxProd][0] = Math.round((stockActual + infoItem.cantidad) * 10000) / 10000;
+          productosActualizados++;
+          huboCambioStock = true;
+        } else {
+          productosNoEncontrados.push(infoItem.nombre + " (+" + infoItem.cantidad + ")");
+        }
+      });
+
+      if (huboCambioStock) {
+        hojaProd.getRange(2, 4, numFilasProd, 1).setValues(colStocks);
       }
     }
 
-    return "✅ Factura #" + numFactura + " anulada. Inventario y deuda restaurados.";
+    // 3. Limpiar Deuda en Cobranza (si existe registro para esa factura y cliente)
+    let registrosCobAnulados = 0;
+    if (hojaCob && hojaCob.getLastRow() >= 2) {
+      const datosCob = hojaCob.getDataRange().getValues();
+      const cliEfectivoNorm = cliNorm || normalizarClave_(clienteResuelto);
+
+      for (let k = 1; k < datosCob.length; k++) {
+        if (normalizarFacturaId_(datosCob[k][1]) !== facId) continue;
+        if (cliEfectivoNorm && normalizarClave_(datosCob[k][3]) !== cliEfectivoNorm) continue;
+
+        const obsCobAnt = datosCob[k][10] ? datosCob[k][10].toString().trim() : "";
+        const nuevaObsCob = (obsCobAnt.indexOf("[ANULADA") === -1)
+          ? (obsCobAnt ? (obsCobAnt + " | " + selloAnulacion) : selloAnulacion)
+          : obsCobAnt;
+
+        hojaCob.getRange(k + 1, 8, 1, 2).setValues([[0, "ANULADA"]]);
+        hojaCob.getRange(k + 1, 11).setValue(nuevaObsCob);
+        registrosCobAnulados++;
+      }
+    }
+
+    SpreadsheetApp.flush();
+
+    let msg = "✅ Factura #" + facId + (clienteResuelto ? " (" + clienteResuelto + ")" : "") +
+      " anulada. Se restauraron " + totalUnidadesRevertidas + " unidad(es) en " + productosActualizados + " producto(s).";
+    if (registrosCobAnulados > 0) {
+      msg += " Deuda cancelada en Cobranza.";
+    }
+    if (productosNoEncontrados.length > 0) {
+      msg += "\nNota: No se encontró coincidencia exacta en Productos para: " + productosNoEncontrados.join(", ") + ".";
+    }
+    return msg;
   } catch (e) {
-    throw new Error("Error en anulación: " + e.message);
+    throw new Error("Error en anulación: " + (e && e.message ? e.message : e));
+  } finally {
+    lock.releaseLock();
   }
 }
 
 /**
- * Obtiene la lista de nombres de la hoja 'cliente' columna B
+ * Obtiene la lista limpia y sin duplicados de nombres de la hoja 'Clientes' columna B
  */
 function obtenerListaClientes() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const hoja = ss.getSheetByName("Clientes");
-  if (!hoja) return [];
-  
-  // Obtenemos los datos de la columna B (desde la fila 2 para saltar encabezado)
-  const datos = hoja.getRange("B2:B" + hoja.getLastRow()).getValues();
-  
-  // Limpiamos la lista de duplicados o celdas vacías
-  const listaLimpia = [...new Set(datos.flat())].filter(n => n !== "").sort();
-  
-  return listaLimpia;
+  if (!hoja || hoja.getLastRow() < 2) return [];
+
+  const datos = hoja.getRange(2, 2, hoja.getLastRow() - 1, 1).getValues();
+  const vistos = {};
+  const listaLimpia = [];
+
+  for (let i = 0; i < datos.length; i++) {
+    const nombre = datos[i][0] ? datos[i][0].toString().trim() : "";
+    const clave = normalizarClave_(nombre);
+    if (nombre && !vistos[clave]) {
+      vistos[clave] = true;
+      listaLimpia.push(nombre);
+    }
+  }
+
+  return listaLimpia.sort(function(a, b) { return a.localeCompare(b); });
 }
 
 /**

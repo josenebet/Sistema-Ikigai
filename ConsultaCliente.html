@@ -199,13 +199,14 @@
     <div style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;">
       <div style="flex: 1;">
         <label>Desde:</label><br>
-        <input type="date" id="f_inicio" style="width: 100%;">
+        <input type="date" id="f_inicio" style="width: 100%; box-sizing: border-box;">
       </div>
       <div style="flex: 1;">
         <label>Hasta:</label><br>
-        <input type="date" id="f_fin" style="width: 100%;">
+        <input type="date" id="f_fin" style="width: 100%; box-sizing: border-box;">
       </div>
-      <button class="btn-search" onclick="ejecutarBusqueda()" style="flex: 0.5;">BUSCAR</button>
+      <button id="btnBuscarConsulta" class="btn-search" onclick="ejecutarBusqueda()" style="flex: 0.45;">BUSCAR</button>
+      <button type="button" onclick="limpiarBusqueda()" style="background:#e2e8f0; color:#333; border:none; padding:12px 16px; border-radius:10px; cursor:pointer; font-family:'Quicksand', sans-serif; font-weight:700;">LIMPIAR</button>
     </div>
     
     <button class="btn-deudores" onclick="verCuentasPorCobrar()">
@@ -234,7 +235,13 @@
     <button onclick="document.getElementById('seccionReporte').style.display='none'" style="margin-top:12px; background:#888; color:white; border:none; padding:8px 15px; border-radius:8px; cursor:pointer; font-size: 12px;">Ocultar Reporte</button>
   </div>
 
-  <div class="table-wrapper" style="max-height: 400px; overflow-y: auto; margin-top: 20px;">
+  <div id="barraResumenBusqueda" style="display:none; margin-top: 16px; background: white; padding: 12px 16px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; font-family: 'Quicksand', sans-serif; font-size: 13px;">
+    <div><strong>Facturas:</strong> <span id="resCantFac">0</span> (<span id="resCantItems">0</span> líneas)</div>
+    <div style="color: var(--success-text);"><strong>Pagado:</strong> $<span id="resMontoPagado">0.00</span></div>
+    <div style="color: var(--danger-solid);"><strong>Crédito Pendiente:</strong> $<span id="resMontoCredito">0.00</span></div>
+  </div>
+
+  <div class="table-wrapper" style="max-height: 400px; overflow-y: auto; margin-top: 12px;">
     <table id="tablaResultados">
       <thead>
         <tr>
@@ -280,6 +287,40 @@
     let pagoSeleccionado = null;
     let procesandoPago = false;
 
+    function escapeHtml(texto) {
+      if (texto === null || texto === undefined) return "";
+      return String(texto)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    window.addEventListener('DOMContentLoaded', function() {
+      ['f_cliente', 'f_factura', 'f_inicio', 'f_fin'].forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              ejecutarBusqueda();
+            }
+          });
+        }
+      });
+    });
+
+    function limpiarBusqueda() {
+      document.getElementById('f_cliente').value = "";
+      document.getElementById('f_factura').value = "";
+      document.getElementById('f_inicio').value = "";
+      document.getElementById('f_fin').value = "";
+      document.getElementById('barraResumenBusqueda').style.display = "none";
+      const tbody = document.querySelector('#tablaResultados tbody');
+      tbody.innerHTML = "<tr><td colspan='7' style='text-align:center; padding: 30px; color: #999;'>Inicie una búsqueda para ver el historial</td></tr>";
+    }
+
     function ejecutarBusqueda() {
       const filtros = {
         cliente: document.getElementById('f_cliente').value.trim(),
@@ -289,16 +330,25 @@
       };
 
       if (!filtros.cliente && !filtros.numFactura && !filtros.fechaInicio && !filtros.fechaFin) {
-        return alert("Ingrese al menos un cliente, número de factura o rango de fechas.");
+        return alert("Ingrese al menos un cliente, número de factura o fecha ('Desde' o 'Hasta').");
       }
+
+      const btnBuscar = document.getElementById('btnBuscarConsulta');
+      if (btnBuscar) btnBuscar.disabled = true;
 
       const tbody = document.querySelector('#tablaResultados tbody');
       tbody.innerHTML = "<tr><td colspan='7' style='text-align:center'>Buscando en registros...</td></tr>";
 
       google.script.run
-        .withSuccessHandler(renderizarTabla)
+        .withSuccessHandler(function(res) {
+          if (btnBuscar) btnBuscar.disabled = false;
+          renderizarTabla(res);
+        })
         .withFailureHandler(function(err) {
-          tbody.innerHTML = "<tr><td colspan='7' style='text-align:center; color:#c53030;'>Error al consultar: " + (err && err.message ? err.message : err) + "</td></tr>";
+          if (btnBuscar) btnBuscar.disabled = false;
+          document.getElementById('barraResumenBusqueda').style.display = "none";
+          tbody.innerHTML = "<tr><td colspan='7' style='text-align:center; color:#c53030;'>Error al consultar: " +
+            escapeHtml(err && err.message ? err.message : err) + "</td></tr>";
         })
         .buscarVentasCliente(filtros);
     }
@@ -306,21 +356,51 @@
     function renderizarTabla(res) {
       resultadosActuales = res || [];
       const tbody = document.querySelector('#tablaResultados tbody');
-      tbody.innerHTML = "";
+      const barraResumen = document.getElementById('barraResumenBusqueda');
       
       if (resultadosActuales.length === 0) {
+        barraResumen.style.display = "none";
         tbody.innerHTML = "<tr><td colspan='7' style='text-align:center'>No se encontraron registros.</td></tr>";
         return;
       }
 
-      // Calcular suma total por factura dentro de los resultados para mostrar referencia si no vino saldoFactura
+      // Calcular suma total por factura y totales de resumen
       const totalPorFac = {};
+      const facturasVistas = {};
+      const saldoCobContadoPorFac = {};
+      let sumaPagado = 0;
+      let sumaCredito = 0;
+
       resultadosActuales.forEach(item => {
         const key = item.factura + "||" + (item.cliente || "");
-        totalPorFac[key] = (totalPorFac[key] || 0) + (parseFloat(item.total) || 0);
+        const montoLinea = parseFloat(item.total) || 0;
+        const est = (item.estatus || "").toUpperCase();
+        facturasVistas[key] = true;
+
+        if (est !== "ANULADA") {
+          totalPorFac[key] = (totalPorFac[key] || 0) + montoLinea;
+        }
+        if (est === "PAGADO") {
+          sumaPagado += montoLinea;
+        } else if (est === "CREDITO") {
+          if (item.saldoFactura !== null && item.saldoFactura !== undefined) {
+            if (!saldoCobContadoPorFac[key]) {
+              saldoCobContadoPorFac[key] = true;
+              sumaCredito += (parseFloat(item.saldoFactura) || 0);
+            }
+          } else {
+            sumaCredito += montoLinea;
+          }
+        }
       });
 
-      resultadosActuales.forEach((item, idx) => {
+      document.getElementById('resCantFac').innerText = Object.keys(facturasVistas).length;
+      document.getElementById('resCantItems').innerText = resultadosActuales.length;
+      document.getElementById('resMontoPagado').innerText = sumaPagado.toFixed(2);
+      document.getElementById('resMontoCredito').innerText = sumaCredito.toFixed(2);
+      barraResumen.style.display = "flex";
+
+      const filasHtml = resultadosActuales.map((item, idx) => {
         const est = (item.estatus || "").toUpperCase();
         const isCredito = est === "CREDITO";
         const isAnulada = est === "ANULADA";
@@ -332,22 +412,28 @@
         const botonPago = isCredito 
           ? `<button class="btn-pagar" onclick="abrirModalPago(${idx})">PAGAR</button>` 
           : "";
+        const metodoInfo = (!isCredito && !isAnulada && item.metodo)
+          ? `<div style="font-size:10px; color:#888; margin-top:2px;">${escapeHtml(item.metodo)}</div>`
+          : "";
 
-        tbody.innerHTML += `
+        return `
           <tr>
-            <td style="font-weight:bold;">${item.factura}</td>
-            <td>${item.fecha}</td>
-            <td>${item.cliente || ""}</td>
-            <td>${item.producto}</td>
-            <td>${item.cantidad}</td>
+            <td style="font-weight:bold;">#${escapeHtml(item.factura)}</td>
+            <td>${escapeHtml(item.fecha)}</td>
+            <td>${escapeHtml(item.cliente || "")}</td>
+            <td>${escapeHtml(item.producto)}</td>
+            <td>${escapeHtml(item.cantidad)}</td>
             <td style="font-weight:bold; color:var(--ikigai-brown);">$${montoNum.toFixed(2)}</td>
             <td>
-              <span class="status-badge ${badgeClass}">${est}</span>
+              <span class="status-badge ${badgeClass}">${escapeHtml(est)}</span>
               ${botonPago}
+              ${metodoInfo}
             </td>
           </tr>
         `;
       });
+
+      tbody.innerHTML = filasHtml.join('');
     }
 
     function abrirModalPago(idx) {
@@ -423,18 +509,19 @@
           }
 
           let granTotal = 0;
-          reporteDeudoresActual.forEach((item, idx) => {
+          const filasRep = reporteDeudoresActual.map((item, idx) => {
             const deudaNum = parseFloat(item.deuda) || 0;
             granTotal += deudaNum;
-            tbody.innerHTML += `
+            return `
               <tr>
-                <td style="font-weight:600;">${item.nombre}</td>
-                <td>${item.ci || ""}</td>
+                <td style="font-weight:600;">${escapeHtml(item.nombre)}</td>
+                <td>${escapeHtml(item.ci || "")}</td>
                 <td style="color:var(--danger-solid); font-weight:bold;">$${deudaNum.toFixed(2)}</td>
                 <td><button onclick="cargarClienteIndice(${idx})" style="background:var(--ikigai-brown); color:white; border:none; padding:5px 10px; border-radius:5px; cursor:pointer; font-size:10px; font-weight:700;">DETALLE</button></td>
               </tr>
             `;
           });
+          tbody.innerHTML = filasRep.join('');
           totalLabel.innerText = "Total: $" + granTotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
         })
         .withFailureHandler(function(err) {
